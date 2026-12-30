@@ -2,6 +2,20 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { present } from '../client/present.mjs';
 
+test('compact views preserve payout separately from money and the visible target before selecting', () => {
+  for (const cashOutAmount of [0, 17]) {
+    const view = present({ kind: 'ROUND_EVAL', money: 57, cashOutAmount });
+    assert.equal(view.money, 57);
+    assert.equal(view.cashOutAmount, cashOutAmount);
+  }
+  const view = present({
+    kind: 'BLIND_SELECT',
+    blinds: [{ slot: 'Boss', display: '44 000', target: 44000 }],
+  });
+  assert.deepEqual(view.blinds, [{ slot: 'Boss', target: 44000 }]);
+  assert.equal(view.cashOutAmount, undefined);
+});
+
 test('ordinary hands retain order and identity without repeating base-card prose', () => {
   const state = {
     kind: 'SELECTING_HAND',

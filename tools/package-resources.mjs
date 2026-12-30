@@ -1,19 +1,17 @@
 import { cp, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { build } from 'esbuild';
+import { pathToFileURL } from 'node:url';
 
 export async function packageResources(root, directory) {
-  // Resolve the exact pinned core entry even in a build checkout without node_modules.
-  await build({
-    absWorkingDir: root,
-    entryPoints: ['client/balatro.mjs'],
-    alias: { 'godot-stagehand': './stagehand/addons/stagehand/client.mjs' },
-    outfile: join(directory, 'client.mjs'),
-    bundle: true,
-    platform: 'node',
-    format: 'esm',
-    target: 'node22',
+  const { buildClient } = await import(
+    pathToFileURL(join(root, 'stagehand/tools/bundle.mjs')).href
+  );
+  await buildClient({
+    entry: join(root, 'client/balatro.mjs'),
+    output: join(directory, 'client.mjs'),
   });
+
+  await cp(join(root, 'stagehand/LICENSE'), join(directory, 'LICENSE-Stagehand'));
 
   const docs = join(directory, 'docs');
   await mkdir(docs, { recursive: true });

@@ -62,7 +62,7 @@ test('installed resources resolve after relocation and the bundled client import
     [
       '--input-type=module',
       '-e',
-      'const module = await import(process.argv[1]); console.log(typeof module.connectBalatro, typeof module.present);',
+      'const module = await import(process.argv[1]); console.log(typeof module.connect, typeof module.present);',
       resources.client.url,
     ],
     { cwd: tmpdir(), encoding: 'utf8' },

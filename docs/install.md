@@ -29,28 +29,25 @@ By default Stagehand accepts **`http://localhost:27121` without a token**, bindi
 Developer Mode adds arbitrary Lua execution. See [security](security.md).
 
 Open **Stagehand** in **Options**, or the mod's **Config** tab in Steamodded.
-Settings save and apply on **Back** or dismissal. **Copy Connection Details** also
+Settings save and apply on **Back** or dismissal. **Copy Connection URL** also
 applies pending changes before copying. Reconfiguration disconnects existing clients.
 Developer Mode defaults off.
 
-**Allow Remote Connections** switches between loopback and all network interfaces
-and enables **Require Access Token**.
-**Require Access Token** enables authentication. When the listener requires a token,
-the panel offers **Copy Access Token**. A nonempty `STAGEHAND_TOKEN` supplies the token
-and enables authentication by default for that launch. An explicit saved
-`requireToken` setting takes precedence. Without a supplied token, Stagehand generates
-one when it first starts an authenticated listener for that game launch.
+**Allow Remote Connections** switches between loopback and all network interfaces.
+Remote access always requires authentication. On loopback, a nonempty
+`STAGEHAND_TOKEN` enables authentication by default. A saved `requireToken`
+setting overrides that local default. Stagehand uses the supplied token or
+generates one per launch when required.
 
-**Copy Connection Details** copies a URL you can paste directly when no token is
-required. With authentication enabled, it copies the address and token together
-for use by a client or agent. The base address serves a Markdown index of the
-JavaScript client and API references. It uses `localhost` for the default listener
-and a literal loopback address for wildcard listeners. Substitute the game machine's
-network address when connecting remotely.
+**Copy Connection URL** copies a single URL you can pass to `connect()`.
+It includes `#token=...` when required. Keep the full URL private. The displayed
+address serves the client and docs without the secret. For wildcard listeners
+the URL uses a loopback address. To connect from another machine replace just
+the hostname with the game's reachable hostname or IP.
 
 For a custom port or listen address, edit `stagehand.json` in Balatro's LÖVE save
 directory and restart the game. The save directory is `%AppData%/Balatro` on
-Windows or `~/Library/Application Support/Balatro` on macOS. `game.info()` reports `save_directory`. For example:
+Windows or `~/Library/Application Support/Balatro` on macOS. `game.info()` reports `saveDirectory`. For example:
 
 ```json
 {
@@ -62,14 +59,14 @@ Windows or `~/Library/Application Support/Balatro` on macOS. `game.info()` repor
 
 The default port is 27121. `*` listens on IPv4 and IPv6 when available;
 `0.0.0.0` selects all IPv4 interfaces, `::` all IPv6 interfaces. A specific IP also
-works. Non-loopback addresses require `requireToken: true`. `localhost` binds all
+works. Non-loopback addresses always use a token. `localhost` binds all
 available loopback families. `127.0.0.1` and `::1` each select one. Other saved
 switches are `enabled` and `developerMode`.
 
 Connect with the token when required:
 
 ```js
-const game = await connectBalatro({ url: 'http://192.168.1.10:27121', token: 'copied-token' });
+const game = await connect('http://192.168.1.10:27121/#token=example');
 // IPv6 URLs use brackets: http://[::1]:27121
 ```
 

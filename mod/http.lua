@@ -14,6 +14,8 @@ function Http.routes(assets, token_required)
     local routes = {}
     for _, entry in ipairs({
         { '/client.mjs', 'JavaScript client', 'text/javascript; charset=utf-8' },
+        { '/client.d.mts', 'Balatro types', 'text/plain; charset=utf-8' },
+        { '/stagehand.d.mts', 'Stagehand types', 'text/plain; charset=utf-8' },
         { '/api.md', 'Stagehand API', MARKDOWN },
         { '/game.md', 'Balatro API', MARKDOWN },
     }) do
@@ -27,7 +29,8 @@ function Http.routes(assets, token_required)
     discovery[#discovery + 1] = ''
     discovery[#discovery + 1] =
         'Connect using this server’s HTTP or HTTPS base address. RPC uses WebSocket at `/rpc`.'
-    discovery[#discovery + 1] = token_required and 'Ask the game operator for the access token.'
+    discovery[#discovery + 1] = token_required
+            and 'Ask the game operator for the connection URL with its access token.'
         or 'This listener does not require an access token.'
     routes['/'] = { mime = MARKDOWN, body = table.concat(discovery, '\n') .. '\n' }
 

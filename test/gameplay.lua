@@ -515,6 +515,12 @@ end
 do
     local state = fixture()
     G.STAGE = G.STAGES.RUN
+    localize = function(key, category)
+        if category == 'poker_hand_descriptions' then
+            return { 'First line', 'Second line' }
+        end
+        return key
+    end
     G.handlist = { 'Pair', 'High Card', 'Undisplayed' }
     G.GAME.hands = {
         Pair = { visible = true, level = 3, played = 4, chips = 35, mult = 4 },
@@ -524,6 +530,7 @@ do
     local observed = state:read()
 
     assert(#observed.handTypes == 2)
+    assert(observed.handTypes[1].description[2] == 'Second line')
     assert(observed.handTypes[1].name == 'Pair' and observed.handTypes[1].played == 4)
     assert(observed.handTypes[2].level == 1 and observed.handTypes[2].played == 0)
     assert(observed.handTypes[1].chips == 35 and observed.handTypes[1].mult == 4)
@@ -587,6 +594,77 @@ do
     assert(unknown.selectedCount == nil and unknown.countSatisfied == nil)
 end
 
+-- Only the offered cash-out is a payout, including a settled zero.
+do
+    local state = fixture()
+    G.STAGE, G.STATE = G.STAGES.RUN, G.STATES.ROUND_EVAL
+    G.GAME.dollars, G.GAME.current_round.dollars = 57, 17
+    local button = { config = { button = 'cash_out' }, states = { visible = false } }
+    G.I = {
+        UIBOX = {
+            {
+                get_UIE_by_ID = function(_, id)
+                    if id == 'cash_out_button' then
+                        return button
+                    end
+                end,
+            },
+        },
+    }
+
+    assert(state:read().cashOutAmount == nil)
+    button.states.visible = true
+    local offer = state:read()
+    assert(offer.cashOutAmount == 17 and offer.money == 57)
+    G.GAME.current_round.dollars = 0
+    assert(state:read().cashOutAmount == 0)
+    G.STATE = G.STATES.SELECTING_HAND
+    assert(state:read().cashOutAmount == nil)
+end
+
+-- A visible upcoming blind has a target before its button becomes selectable.
+do
+    local state = fixture()
+    G.STAGE, G.STATE = G.STAGES.RUN, G.STATES.BLIND_SELECT
+    G.GAME.round_resets = {
+        ante = 9,
+        blind_ante = 8,
+        blind_choices = { Boss = 'bl_wall' },
+        blind_states = { Boss = 'Upcoming' },
+    }
+    localize = function(spec)
+        if type(spec) == 'table' then
+            return spec.type == 'raw_descriptions' and { 'Large blind' } or spec.key
+        end
+        return spec
+    end
+    G.P_BLINDS = { bl_wall = { mult = 4, dollars = 5 } }
+    G.GAME.starting_params = { ante_scaling = 2 }
+    get_blind_amount = function(ante)
+        assert(ante == 8)
+        return 5500
+    end
+    assert(state:blinds()[1].target == nil)
+
+    local button = { config = { ref_table = G.P_BLINDS.bl_wall }, states = { visible = true } }
+    G.blind_select_opts = {
+        boss = {
+            get_UIE_by_ID = function(_, id)
+                if id == 'select_blind_button' then
+                    return button
+                end
+            end,
+        },
+    }
+    local boss = state:read().blinds[1]
+    assert(boss.target == 44000 and not boss.selectable)
+    button.under_overlay = true
+    assert(state:blinds()[1].target == nil)
+    G.STATE = G.STATES.SELECTING_HAND
+    button.under_overlay = false
+    assert(state:blinds()[1].target == nil)
+end
+
 -- Results disclose only a seed already displayed by the native ending panel.
 do
     local state = fixture()
@@ -597,6 +675,7 @@ do
         pair = { order = 'Pair', count = 4 },
     }
     G.GAME.round_scores.poker_hand = { amt = 0 }
+    G.GAME.round_scores.cards_discarded = { amt = 17 }
     local seed_row = {
         config = { id = 'seed' },
         children = {
@@ -613,6 +692,7 @@ do
     assert(result.result.scores.poker_hand.name == 'Three of a Kind')
     assert(result.result.scores.poker_hand.count == 19)
     assert(result.result.scores.hand == 123)
+    assert(result.result.scores.cards_discarded == 17)
 
     seed_row.states = { visible = false }
     result = state:read()

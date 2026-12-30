@@ -30,7 +30,7 @@ end
 -- Playback choices come from the selected native build; fastest is not hard-coded.
 do
     local changed, saved = nil, 0
-    G = { SETTINGS = { GAMESPEED = 1 }, FUNCS = {} }
+    G = { SETTINGS = { GAMESPEED = 1, SOUND = { volume = 8, music_volume = 30 } }, FUNCS = {} }
     G.FUNCS.change_gamespeed = function(args)
         changed = args.to_val
         G.SETTINGS.GAMESPEED = args.to_val
@@ -51,6 +51,20 @@ do
 
     equal(accepted, false)
     equal(saved, 1)
+
+    equal(options:read().musicVolume, 30)
+    equal(options:set({ musicVolume = 0 }).musicVolume, 0)
+    equal(G.SETTINGS.SOUND.volume, 8)
+    equal(G.SETTINGS.GAMESPEED, 8)
+    equal(saved, 2)
+    for _, volume in ipairs({ -1, 101, '50', false }) do
+        equal(pcall(options.set, options, { gameSpeed = 1, musicVolume = volume }), false)
+    end
+    equal(changed, 8)
+    equal(saved, 2)
+    equal(options:set({ gameSpeed = 1, musicVolume = 100 }).musicVolume, 100)
+    equal(changed, 1)
+    equal(saved, 3)
 end
 
 local function fixture()

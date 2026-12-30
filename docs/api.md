@@ -1,44 +1,37 @@
 # Stagehand API in Balatro
 
-Fetch the game's Stagehand HTTP base address to read the Markdown index of the
-client and references. Use the same address to download the matching client.
-
-```sh
-curl -fsS http://localhost:27121/client.mjs -o balatro-stagehand.mjs
-```
-
-Use Node.js 22 or newer to import it. The same module exports the generic Stagehand
-client and the [Balatro gameplay helpers](./game.md).
+Download [client.mjs](./client.mjs) from the game's Stagehand address.
+Use `connect()` to [play Balatro](./game.md) or `connectStagehand()` to inspect the services
+the game offers. Both are in the same module.
 
 ```js
-import { connect } from './balatro-stagehand.mjs';
+import { connectStagehand } from './client.mjs';
 
-const client = await connect('http://localhost:27121', { token: process.env.STAGEHAND_TOKEN });
+const client = await connectStagehand('http://localhost:27121');
 try {
-  console.log(await client.objects());
-  const game = await client.root('Balatro');
-  console.log(await game.invoke('state'));
+  console.log(await client.listServices());
+  const game = client.service('Balatro');
+  if (game) console.log(await game.invoke('state'));
 } finally {
   client.close();
 }
 ```
 
-Supply your game's access token when required. The default loopback listener accepts
-a connection without a token. Remote listening requires authentication.
+For authentication, use **Copy Connection URL** and pass the full URL to
+`connectStagehand(url)` or `connect(url)`. The client decodes `#token=...`
+once as UTF-8 and sends the token in `session.hello`. The HTTP and WebSocket
+addresses omit the fragment. The default loopback listener accepts a connection
+without a token. Remote listening requires authentication.
 
-The generic client provides `objects()`, `root(label)` for a named root,
-`findObject(label)` for an optional root, and `close()`. A root supports
-`describe()`, `observe()`, `invoke(method, params)` and
-`subscribe(event, listener)`. The awaited subscription returns a function to
-unsubscribe. `Registry` is always available and lists the registered roots.
+`connect` requires the complete Balatro game API, including settings and
+action recovery. Developer services remain optional. For a partial host use
+`connectStagehand`. Use `client.listServices()` for descriptors and `client.service(label)` for
+a generic service. It supports `describe()`, `observe()`, `invoke(operation, params)`
+and `subscribe(event, listener)`. Await a subscription to get its unsubscribe
+function. Balatro speaks the shared protocol using JSON data. See the
+[game reference](./game.md) for the LÖVE services and local JS bindings.
 
-Balatro's registered operations use JSON data and the [game reference](./game.md)
-describes the engine-specific roots. Some core exports target Godot's native value
-codec and builtins such as `Object`, `Screen`, `Input` and `Script`. Those APIs
-belong to Godot integrations. Balatro uses the separate LÖVE services described in
-its game reference.
-
-## Wire protocol 1
+## Wire protocol 2
 
 Given the HTTP or HTTPS base address, open `/rpc` on the same host and port
 using `ws` or `wss`. The listener rejects upgrades carrying an `Origin` header.
@@ -55,28 +48,46 @@ five seconds of the connection:
   "jsonrpc": "2.0",
   "id": "1",
   "method": "session.hello",
-  "params": { "protocol": 1 }
+  "params": { "protocol": 2 }
 }
 ```
 
 Add `token` to the parameters when the listener requires authentication.
-The hello result includes the protocol, the running instance identity, a clock,
-engine metadata and the registered endpoint descriptors. Descriptors have opaque
-`id`, `label`, `kind`, `operations`, `operation_info`, `events` and an optional
-API `version`. Use the `id` to address a registered object.
+The hello result includes the protocol, the running instance identity,
+`clock: { processFrame, monotonicMs }`, engine metadata and the registered
+endpoint descriptors. Descriptors have opaque
+`id`, `label`, `contract`, `operations`, `operationInfo`, `events` and
+an API `version`. The Balatro 2.0.0 mod exposes version `"2"` of its services.
+Use the `id` to address a service.
 
-| Method               | Named parameters                         | Result                       |
-| -------------------- | ---------------------------------------- | ---------------------------- |
-| `session.hello`      | `protocol:1`, optional `token`           | Session snapshot             |
-| `objects.list`       | none                                     | Fresh registered descriptors |
-| `object.describe`    | `object` handle                          | Descriptor                   |
-| `object.observe`     | `object` handle                          | `{object,value,clock}`       |
-| `object.call`        | `object`, `method`, optional `params:{}` | Registered operation's value |
-| `object.subscribe`   | `object`, `event`                        | Ready subscription ID        |
-| `object.unsubscribe` | `subscription`                           | Whether removed              |
+| Method               | Named parameters                        | Result                       |
+| -------------------- | --------------------------------------- | ---------------------------- |
+| `session.hello`      | `protocol:2`, optional `token`          | Session snapshot             |
+| `services.list`      | none                                    | Fresh registered descriptors |
+| `service.describe`   | `id` handle                             | Descriptor                   |
+| `service.observe`    | `id` handle                             | `{id,value,clock}`           |
+| `service.invoke`     | `id`, `operation`, optional `params:{}` | Registered operation's value |
+| `events.subscribe`   | `id`, `event`, `subscription`           | `true` when ready            |
+| `events.unsubscribe` | `subscription`                          | Whether removed              |
 
-Published events arrive as `object.event` notifications with
-`{subscription,object,event,value,clock}`. Subscriptions belong to the connection.
+Choose a fresh `subscription` string (1–64 UTF-8 bytes) on this connection.
+Start routing by ID before subscribing and wait for acknowledgment before
+submitting a move. Use that ID to unsubscribe even if the reply was lost.
+
+Balatro moves and LoveScreen captures return an accepted `action` ID.
+Their `completed` event carries the same ID, sometimes before the reply.
+Use `perform` on a generic service to await that result, or `start` to get
+the ID and a `finished` promise. The game client handles sequencing and
+choice boundaries for you.
+
+If an invocation ran and its result cannot be sent, the RPC error includes
+`data.submitted: true` (`error.submitted` in JS). This also applies to
+LoveScript errors once the script starts executing. A lost batch can include
+both executed calls and refusals. Check each error separately and never
+automatically replay a submitted action.
+
+Published events arrive as `events.published` notifications with
+`{subscription,id,event,value,clock}`. Subscriptions belong to the connection.
 Native work may survive a disconnect or timeout. Inspect the current position
 before retrying a gameplay command. See the [Balatro game reference](./game.md)
 for completion and recovery.

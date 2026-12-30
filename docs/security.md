@@ -10,7 +10,7 @@ The `Balatro` endpoint reports player-visible information: face-down cards stay
 opaque and the deck view omits draw order. Gameplay commands use native
 eligibility checks.
 
-With Developer Mode off (the default), only `Registry` and `Balatro` are registered.
+With Developer Mode off (the default), only the `Balatro` service is registered.
 Stagehand's administrative controls are excluded from semantic gameplay choices.
 Developer Mode adds `BalatroSceneTree`, `LoveScript`, `LoveInput`, `LoveScreen` and
 `LoveRuntime`. Only enable it for clients you trust with the game's process permissions.
@@ -28,21 +28,22 @@ Normal installation binds IPv4/IPv6 loopback on port 27121 without requiring a t
 token. Every authenticated client can control the game, including running arbitrary
 Lua when Developer Mode is enabled.
 
-**Require Access Token** authenticates every connection with the launch token available
-from **Copy Access Token**. Its source is `STAGEHAND_TOKEN`, or operating-system randomness
-when an authenticated listener starts without a supplied token.
+**Copy Connection URL** includes the access token in `#token=...` when required.
+Share it only with intended clients. Clipboard history and chats can retain it.
+The client sends the token in the RPC handshake. It stays out of HTTP requests
+and the WebSocket URL. Its source is `STAGEHAND_TOKEN` or operating-system randomness.
 The generated token changes on the next game launch and is never saved to the config
 file. Applying connection settings closes existing connections. Driver and observer connections
 have the same permissions.
 
-Discovery at `/`, the client and both API references are public to anyone who
-can reach the listener. Those routes serve bundled files and connection instructions.
+Discovery at `/`, the client, both declaration files and both guides are public
+to anyone who can reach the listener. Those routes serve bundled files and connection instructions.
 RPC runs at `/rpc`. WebSocket upgrades carrying an `Origin` header are rejected
 with or without a token. Loopback listening also checks the HTTP `Host` header
 for a loopback authority. Plain HTTP and WebSocket traffic is unencrypted. Use
 an encrypted tunnel across untrusted networks.
 
-The optional development launcher generates a fresh token and writes it to
+The optional development launcher writes a private connection URL with a fresh token to
 `.local/session.json`; `connectLocal()` reads that file. Keep it private. Its
 separate app and save identity protect ordinary progress from accidental mixing,
 not from scripts that deliberately access other files.

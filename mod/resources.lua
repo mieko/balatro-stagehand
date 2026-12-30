@@ -29,6 +29,8 @@ local files = {
     { key = 'stagehandApi', route = '/api.md', relative = 'docs/api.md' },
     { key = 'agentApi', route = '/game.md', relative = 'docs/game.md' },
     { key = 'client', route = '/client.mjs', relative = 'client.mjs' },
+    { key = 'gameTypes', route = '/client.d.mts', relative = 'client.d.mts' },
+    { key = 'stagehandTypes', route = '/stagehand.d.mts', relative = 'stagehand.d.mts' },
 }
 
 function Resources.resolve()

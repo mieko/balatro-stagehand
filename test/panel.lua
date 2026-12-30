@@ -320,21 +320,12 @@ G.FUNCS.stagehand_copy()
 equal(clipboard, 'http://localhost:27121')
 
 local remote_toggle = toggle_for(first_use, 'allowRemote')
-local auth_toggle = toggle_for(first_use, 'requireToken')
-auth_toggle.children = { { states = {}, config = auth_toggle.nodes[1].config } }
 G.FUNCS.toggle_button(remote_toggle)
-G.FUNCS.stagehand_auth_toggle(auth_toggle)
-equal(auth_toggle.config.button, nil)
-equal(auth_toggle.config.colour, G.C.GREY)
-equal(auth_toggle.config.ref_table.ref_table.requireToken, true)
 UIElement.update_text(notice)
 equal(notice.config.text_drawable.value, 'Back or Copy applies changes.')
 equal(connection.config.text_drawable.value, 'http://localhost:27121 (No access token required)')
 
 G.FUNCS.toggle_button(remote_toggle)
-G.FUNCS.stagehand_auth_toggle(auth_toggle)
-equal(auth_toggle.config.button, 'toggle_button')
-equal(auth_toggle.config.ref_table.ref_table.requireToken, false)
 equal(Panel.has_pending(), false)
 
 Status.configure({ enabled = true, requireToken = true })
@@ -344,24 +335,12 @@ equal(
     find(panel, 'ref_value', 'connection').config.text,
     'http://[::1]:48201 (Access token required)'
 )
-local token_slot = find(panel, 'func', 'stagehand_token_status')
-token_slot.UIBox = { recalculate = function() end }
-G.FUNCS.stagehand_token_status(token_slot)
-local token_button = find(token_slot.config.object.definition, 'button', 'stagehand_copy_token')
-
-equal(texts(token_button):find('Copy Access Token', 1, true) ~= nil, true)
-
-G.FUNCS.stagehand_copy_token()
-
-equal(clipboard, 'launch-token')
-
 G.FUNCS.stagehand_copy()
+equal(clipboard, 'http://[::1]:48201/#token=launch-token')
 
-equal(
-    clipboard,
-    [[Stagehand Address: http://[::1]:48201
-Access Token: launch-token]]
-)
+Status.running({ { host = '::', port = 48201 } }, '::', 'a+b /?&#=%🦊')
+G.FUNCS.stagehand_copy()
+equal(clipboard, 'http://[::1]:48201/#token=a%2Bb%20%2F%3F%26%23%3D%25%F0%9F%A6%8A')
 equal(toggle_for(panel.nodes[#panel.nodes], 'developerMode') ~= nil, true)
 
 Status.running({ { host = '127.0.0.2', port = 48201 } }, '127.0.0.2', 'launch-token')
@@ -375,7 +354,7 @@ for _, scenario in ipairs({
     Status.running({ { host = scenario.host, port = 48202 } }, scenario.host, 'launch-token')
     G.FUNCS.stagehand_copy()
 
-    equal(clipboard:find('Stagehand Address: ' .. scenario.address .. '\n', 1, true) ~= nil, true)
+    equal(clipboard, scenario.address .. '/#token=launch-token')
 end
 
 -- Several edits commit together on Back, preserving file-only settings and launch secrets.
@@ -387,7 +366,6 @@ local toggle = toggle_for(panel, 'enabled')
 local draft = toggle.config.ref_table.ref_table
 local before_edit, applied_before_edit = contents, applied
 G.FUNCS.toggle_button(toggle)
-G.FUNCS.toggle_button(toggle_for(panel, 'requireToken'))
 G.FUNCS.toggle_button(toggle_for(panel, 'developerMode'))
 
 equal(Status.phase, 'running')
@@ -426,7 +404,7 @@ local saved = Config.read_saved()
 equal(saved.enabled, false)
 equal(saved.port, 4500)
 equal(saved.host, '::1')
-equal(saved.requireToken, false)
+equal(saved.requireToken, true)
 equal(saved.developerMode, true)
 equal(saved.token, nil)
 equal(contents:find('ephemeral-secret', 1, true), nil)
@@ -457,22 +435,14 @@ equal(Config.read_saved().host, '*')
 equal(Config.read_saved().requireToken, true)
 equal(Config.read_saved().port, 4500)
 equal(applied, applied_before_edit + 1)
-equal(clipboard:find('Stagehand Address: http://127.0.0.1:4500\n', 1, true) ~= nil, true)
-equal(clipboard:find('Access Token: launch-token', 1, true) ~= nil, true)
+equal(clipboard, 'http://127.0.0.1:4500/#token=launch-token')
 
 G.FUNCS.options()
 
 equal(applied, applied_before_edit + 1)
 
--- An auth edit ruled out by the remote setting does not cause an Escape save.
+-- Leaving a remote configuration alone keeps the authenticated listener.
 G.FUNCS.stagehand_panel()
-panel = overlay
-local token_toggle = toggle_for(panel, 'requireToken')
-G.FUNCS.toggle_button(token_toggle)
-
-equal(token_toggle.config.ref_table.ref_table.requireToken, true)
-equal(Status.requireToken, true)
-
 applied_before_edit = applied
 escape()
 
@@ -582,14 +552,12 @@ Status.running(
 )
 G.FUNCS.stagehand_copy()
 
-equal(clipboard:find('Stagehand Address: http://localhost:48204', 1, true) ~= nil, true)
+equal(clipboard, 'http://localhost:48204/#token=launch-token')
 
 Status.configure({ enabled = true, requireToken = false })
 Status.running({ { host = '127.0.0.1', port = 48204 } }, 'localhost')
 G.FUNCS.stagehand_copy()
 equal(clipboard, 'http://localhost:48204')
-G.FUNCS.stagehand_token_status(token_slot)
-equal(token_slot.config.object.definition, nil)
 
 for _, invalid in ipairs({ 'not json', '{"host":false}' }) do
     contents = invalid

@@ -299,6 +299,15 @@ function State:blinds()
         local reroll = slot == 'Boss'
                 and Controls.find(G.blind_prompt_box, 'func', 'reroll_boss_button')
             or nil
+        local shown = button and button.states.visible and not button.under_overlay
+        local target
+        if shown then
+            -- Match create_UIBox_blind_choice before localized number formatting.
+            target = get_blind_amount(resets.blind_ante)
+                * button.config.ref_table.mult
+                * G.GAME.starting_params.ante_scaling
+        end
+
         blinds[#blinds + 1] = {
             slot = slot,
             name = localize({ type = 'name_text', key = key, set = 'Blind' }),
@@ -307,13 +316,8 @@ function State:blinds()
             display = pane and Text.read(pane),
             state = resets.blind_states[slot],
             baseReward = definition.dollars,
-            selectable = not not (
-                    button
-                    and button.config.button
-                    and not button.under_overlay
-                    and not button.disable_button
-                    and button.states.visible
-                ),
+            target = target,
+            selectable = not not (shown and button.config.button and not button.disable_button),
             scope = pane and 'visible_ui' or 'current_ante_definition',
             skipReward = reward and self:tag(reward.config.ref_table),
             canSkip = not not (
@@ -602,6 +606,15 @@ function State:read()
     result.money = game.dollars
     result.bankruptAt = game.bankrupt_at
     result.handSize = G.hand and G.hand.config.card_limit
+
+    if
+        result.kind == 'ROUND_EVAL'
+        and result.ready
+        and not result.ui.overlay
+        and not result.ui.tutorial
+    then
+        result.cashOutAmount = round.dollars
+    end
 
     if G.handlist and game.hands then
         result.handTypes = self:hand_types()

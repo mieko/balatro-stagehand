@@ -35,6 +35,7 @@ local function validate(config)
         'port must be an integer from 0 to 65535'
     )
 
+    config.requireToken = config.requireToken or not Config.is_loopback(config.host)
     return config
 end
 

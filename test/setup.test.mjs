@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  appendFile,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -281,6 +290,10 @@ test('release bundle includes the mod and matching resources without an installe
   const root = await temporary(t);
   await copyProject(root);
 
+  await appendFile(
+    join(root, 'stagehand/addons/stagehand/client.mjs'),
+    "\nexport const providerSource = 'test checkout';\n",
+  );
   const { buildRelease } = await import('../tools/build-mod.mjs');
   const { directory, zip } = await buildRelease({ root });
 
@@ -288,7 +301,8 @@ test('release bundle includes the mod and matching resources without an installe
 
   const client = await import(pathToFileURL(join(directory, 'client.mjs')).href);
 
-  assert.equal(typeof client.connectBalatro, 'function');
+  assert.equal(client.providerSource, 'test checkout');
+  assert.equal(typeof client.connectStagehand, 'function');
   assert.equal(typeof client.connect, 'function');
 
   const original = await readFile(join(ROOT, 'mod/lovely.toml'), 'utf8');
@@ -306,7 +320,9 @@ test('release bundle includes the mod and matching resources without an installe
     );
     assert.ok(await zipData(entries, 'BalatroStagehand/docs/api.md'));
     assert.ok(await zipData(entries, 'BalatroStagehand/docs/game.md'));
-    assert.ok(await zipData(entries, 'BalatroStagehand/client.mjs'));
+    for (const file of ['client.mjs', 'client.d.mts', 'stagehand.d.mts', 'LICENSE-Stagehand']) {
+      assert.ok(await zipData(entries, 'BalatroStagehand/' + file));
+    }
 
     const metadata = JSON.parse(
       Buffer.from(await zipData(entries, 'BalatroStagehand/BalatroStagehand.json')),

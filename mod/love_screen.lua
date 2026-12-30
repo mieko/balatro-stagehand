@@ -18,8 +18,8 @@ function Screen:dimensions(params)
     local pixels_x, pixels_y = love.graphics.getPixelDimensions()
 
     return {
-        logical_size = { x = width, y = height },
-        texture_size = { x = pixels_x, y = pixels_y },
+        logicalSize = { x = width, y = height },
+        textureSize = { x = pixels_x, y = pixels_y },
     }
 end
 
@@ -35,7 +35,7 @@ function Screen:capture(params)
         self.pending = self.bridge.instance .. ':capture:' .. self.next_capture
     end
 
-    return { capture = self.pending, status = 'accepted' }
+    return { action = self.pending, status = 'accepted' }
 end
 
 function Screen:after_draw()
@@ -48,7 +48,8 @@ function Screen:after_draw()
     love.graphics.captureScreenshot(function(image)
         local file = image:encode('png')
         self.image = {
-            capture = capture,
+            action = capture,
+            status = 'completed',
             width = image:getWidth(),
             height = image:getHeight(),
             mime = 'image/png',
@@ -56,7 +57,7 @@ function Screen:after_draw()
             clock = self.bridge:clock(),
             phase = 'next_rendered_image',
         }
-        self.bridge:emit(self.root, 'captured', self.image)
+        self.bridge:emit(self.root, 'completed', self.image)
     end)
 end
 

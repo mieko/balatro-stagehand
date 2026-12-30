@@ -25,23 +25,21 @@ network access and the optional isolated development launcher.
 
 ## Play from JavaScript
 
-**Options → Stagehand** shows the game's address. Fetch the address to read the
-Markdown index of the matching client and docs. With the game running, download
-the client and open a Node.js 22+ REPL:
+Open the address shown in **Options → Stagehand** and download `client.mjs`.
+For editor completions, save `client.d.mts` (Balatro) and `stagehand.d.mts`
+(Stagehand) beside it. The release ZIP includes all three. Only the JavaScript
+file is needed to run.
 
-```sh
-curl -fsS http://localhost:27121/client.mjs -o balatro-stagehand.mjs
-node
-```
+In a Node.js 22+ REPL in that folder:
 
 ```js
-const { connectBalatro } = await import('./balatro-stagehand.mjs');
-const game = await connectBalatro();
+const { connect } = await import('./client.mjs');
+const game = await connect();
 console.log(game.present(await game.decision()));
 ```
 
-The installed mod folder also contains the same `client.mjs` and the docs.
-See the [Stagehand API](docs/api.md) for generic JavaScript and wire-level access.
+For an authenticated game choose **Copy Connection URL** in the Stagehand panel
+and pass the entire URL to `connect()`. Treat a URL with `#token=...` like a password.
 
 At the menu, `runOptions()` lists unlocked decks, stakes, challenges and whether
 there is a saved run. Call `startRun()` for a new run or `continueRun()` to load
@@ -61,6 +59,7 @@ cash-out require an explicit choice by default. Use `state()` for a passive read
 If a command times out, use `recover()` and inspect the resulting position before
 sending more input.
 
+- [Stagehand API](docs/api.md) covers service discovery and the wire protocol.
 - [Gameplay API](docs/game.md) covers card order, targeting, purchases and run settings.
 - [Spectator mode](docs/game.md#passive-observation) watches settled positions from a second connection. To slow a driver's inputs, call `game.setHumanDelay(400)`. The default is zero.
 - [Native tree inspection](docs/game.md#native-tree-fallback) finds UI controls. [Runtime Lua](docs/game.md#runtime-lua) evaluates a script against live game objects.
@@ -77,6 +76,8 @@ Pushing the matching `v<version>` tag builds and publishes the ZIP as a GitHub R
 `npm run update:manifest` refreshes module declarations after adding Lua files.
 
 `npm test` runs JS and Lua fixtures (requires `lua` on PATH).
+`npm run test:types` checks plain JS and strict TypeScript against the bundled declarations
+(requires `tsc` on PATH).
 `npm run test:setup` checks installation tools without launching the game.
 `npm run test:runtime` uses temporary headless LÖVE fixtures; see
 [development setup](docs/install.md#development) and [dependency provenance](mod/vendor/README.md).

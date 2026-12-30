@@ -5,6 +5,7 @@ local Resources = require('balatro_stagehand.resources')
 local Token = require('balatro_stagehand.access_token')
 
 local Bridge = require('balatro_stagehand.bridge')
+local GameService = require('balatro_stagehand.game_service')
 local State = require('balatro_stagehand.state')
 local Actions = require('balatro_stagehand.actions')
 local Errors = require('balatro_stagehand.errors')
@@ -15,18 +16,22 @@ local Script = require('balatro_stagehand.love_script')
 local Screen = require('balatro_stagehand.love_screen')
 local SceneTree = require('balatro_stagehand.scene_tree')
 local game_options = require('balatro_stagehand.native_data').read()
-local json = require('dkjson')
 local M = {}
-local bridge, state, actions, screen
+local bridge, state, actions, screen, sample
 local incarnation = 0
 local launch_instance = os.getenv('STAGEHAND_INSTANCE')
     or string.format('%.6f-%s', require('socket').gettime(), tostring({}))
 
-local function settings(peer)
-    return {
-        autoskip = peer.autoskip or false,
-        discoveryLabels = peer.discovery_labels or false,
+local function game_info()
+    local info = Runtime.info()
+    info.game, info.steamEnabled = G.VERSION, G.STEAM ~= nil
+    info.mod = {
+        name = 'Balatro Stagehand',
+        version = version,
+        resources = Resources.resolve(),
     }
+
+    return info
 end
 
 local startup = Game.start_up
@@ -121,7 +126,7 @@ local function register_developer_roots()
         end,
     }, function()
         return screen.image
-    end, { captured = true })
+    end, { completed = true })
 end
 
 local function start()
@@ -138,112 +143,17 @@ local function start()
     state = State.new(game_options)
     actions = Actions.new(bridge, state)
     local options = Options.new(game_options.gameSpeeds)
-    local operations = {
-        state = function()
-            return state:read()
-        end,
-        inspectCard = function(params)
-            return state:inspect_card(params.ref)
-        end,
-        blinds = function()
-            return state:blinds()
-        end,
-        handTypes = function()
-            return state:hand_types()
-        end,
-        deck = function(params)
-            return state:deck(params.remaining)
-        end,
-        runOptions = function()
-            return Run.options()
-        end,
-        options = function()
-            return options:read()
-        end,
-        setOptions = function(params)
-            return options:set(params)
-        end,
-        settings = function(_, peer)
-            return settings(peer)
-        end,
-        setAutoskip = function(params, peer)
-            if type(params.enabled) ~= 'boolean' then
-                Bridge.fail(Bridge.INVALID_PARAMS, 'Expected enabled boolean')
-            end
+    local operations
+    operations, sample = GameService.operations(state, actions, options, Run.options, game_info)
 
-            peer.autoskip = params.enabled
-
-            return settings(peer)
-        end,
-        setDiscoveryLabels = function(params, peer)
-            if type(params.enabled) ~= 'boolean' then
-                Bridge.fail(Bridge.INVALID_PARAMS, 'Expected enabled boolean')
-            end
-
-            peer.discovery_labels = params.enabled
-
-            return settings(peer)
-        end,
-        info = function()
-            local info = Runtime.info()
-            info.game, info.steamEnabled = G.VERSION, G.STEAM ~= nil
-            info.mod = {
-                name = 'Balatro Stagehand',
-                version = version,
-                resources = Resources.resolve(),
-            }
-
-            return info
-        end,
-        operation = function()
-            if actions.pending then
-                return {
-                    action = actions.pending.action,
-                    kind = actions.pending.kind,
-                    status = 'running',
-                }
-            end
-
-            return actions.latest
-        end,
-    }
-
-    for _, operation in ipairs({
-        'decision',
-        'startRun',
-        'continueRun',
-        'selectBlind',
-        'playHand',
-        'discard',
-        'cashOut',
-        'leaveShop',
-        'buy',
-        'sell',
-        'useConsumable',
-        'pickPackCard',
-        'skipPack',
-        'rerollShop',
-        'skipBlind',
-        'rerollBoss',
-        'choose',
-        'reorderJokers',
-        'reorderHand',
-        'reorderConsumables',
-        'selectCards',
-        'sortHand',
-        'buyAndUse',
-        'continueEndless',
-        'returnToMenu',
-    }) do
-        local name = operation
-        operations[name] = function(params, peer)
-            return actions:start(name, params, peer)
-        end
-    end
-
-    actions.root = bridge:register('Balatro', 'Balatro', operations, function()
-        return state:read()
-    end, { changed = true, completed = true })
+    actions.root = bridge:register(
+        'Balatro',
+        'Balatro',
+        operations,
+        operations.state,
+        { changed = true, completed = true },
+        GameService.operation_info
+    )
     if config.developerMode then
         register_developer_roots()
     end
@@ -256,7 +166,7 @@ end
 local function stop()
     local previous = bridge
     bridge, state, actions, screen, Errors.notify = nil, nil, nil, nil, nil
-    M.last_observation = nil
+    sample = nil
 
     if previous then
         previous.transport:shutdown()
@@ -350,20 +260,9 @@ function love.update(dt)
         end
     end
 
-    if listening then
-        local ok, value = pcall(state.read, state)
-
-        if not ok then
-            value =
-                { kind = 'ERROR', ready = false, error = 'Observation failed: ' .. tostring(value) }
-        end
-
-        local encoded = json.encode(value)
-
-        if encoded ~= M.last_observation then
-            M.last_observation = encoded
-            bridge:emit(actions.root, 'changed', value)
-        end
+    local changed = sample(listening)
+    if changed then
+        bridge:emit(actions.root, 'changed', changed)
     end
 end
 

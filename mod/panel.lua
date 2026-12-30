@@ -62,7 +62,7 @@ local function setting_toggle(label, key, draft, apply)
     })
 end
 
-local fields = { 'enabled', 'developerMode', 'requireToken' }
+local fields = { 'enabled', 'developerMode' }
 
 local function changes_from(draft)
     local changes = {}
@@ -73,9 +73,6 @@ local function changes_from(draft)
     end
     if draft.allowRemote ~= draft.initialRemote then
         changes.host = draft.allowRemote and '*' or 'localhost'
-        if draft.allowRemote then
-            changes.requireToken = true
-        end
     end
 
     return changes
@@ -91,12 +88,12 @@ local function connection_summary()
     return Status.address .. ' (' .. auth .. ')'
 end
 
-local function configure(draft, host)
+local function configure(draft, host, require_token)
     local ok, problem = pcall(function()
         local applied, failure = require('balatro_stagehand.boot').configure({
             enabled = draft.enabled,
             developerMode = draft.developerMode,
-            requireToken = draft.requireToken,
+            requireToken = require_token,
             host = host,
         })
         assert(applied, failure)
@@ -114,11 +111,11 @@ function Panel.apply()
     end
 
     local changes = changes_from(draft)
-    local ok, problem = pcall(Config.save, changes)
+    local ok, saved = pcall(Config.save, changes)
     draft.saveFailed = not ok
     if not ok then
         draft.notice = 'Could not save. Back discards edits.'
-        draft.problem = tostring(problem)
+        draft.problem = tostring(saved)
         return false
     end
 
@@ -128,7 +125,7 @@ function Panel.apply()
     draft.initialRemote = draft.allowRemote
     pending = nil
 
-    ok = configure(draft, changes.host)
+    ok = configure(draft, changes.host, changes.host and saved.requireToken)
     draft.notice = ok and '' or 'Settings saved. Stagehand could not start.'
 
     return ok
@@ -165,13 +162,11 @@ function Panel.definition()
             enabled = active.enabled or false,
             developerMode = active.developerMode or false,
             allowRemote = not Config.is_loopback(active.host or 'localhost'),
-            requireToken = active.requireToken or false,
-            localToken = active.requireToken or false,
             connection = connection_summary(),
             notice = Status.phase == 'failed' and 'Stagehand could not start.' or '',
             problem = Status.error or '',
             valid = ok,
-            copyLabel = 'Copy Connection Details',
+            copyLabel = 'Copy Connection URL',
         }
     if not draft.initial then
         draft.initial = {}
@@ -189,31 +184,9 @@ function Panel.definition()
         draft.problem = Status.error or ''
     end
 
-    local function edit_auth()
-        if draft.allowRemote then
-            draft.requireToken = true
-        else
-            draft.localToken = draft.requireToken
-        end
-        edit()
-    end
-
     if ok then
         nodes[#nodes + 1] = setting_toggle('Enable Stagehand', 'enabled', draft, edit)
-        nodes[#nodes + 1] = setting_toggle(
-            'Allow Remote Connections',
-            'allowRemote',
-            draft,
-            function()
-                draft.requireToken = draft.allowRemote or draft.localToken
-                edit()
-            end
-        )
-        local token = setting_toggle('Require Access Token', 'requireToken', draft, edit_auth)
-        local checkbox = token.nodes[2].nodes[1].nodes[1]
-        checkbox.config.func = 'stagehand_auth_toggle'
-        nodes[#nodes + 1] = token
-
+        nodes[#nodes + 1] = setting_toggle('Allow Remote Connections', 'allowRemote', draft, edit)
         nodes[#nodes + 1] = feedback(draft, 'connection')
         nodes[#nodes + 1] = feedback(draft, 'notice')
         nodes[#nodes + 1] = feedback(draft, 'problem')
@@ -231,13 +204,6 @@ function Panel.definition()
     nodes[#nodes + 1] = copy
 
     if ok then
-        nodes[#nodes + 1] = {
-            n = G.UIT.R,
-            config = { align = 'cm' },
-            nodes = {
-                { n = G.UIT.O, config = { object = Moveable(), func = 'stagehand_token_status' } },
-            },
-        }
         nodes[#nodes + 1] = gap()
         local developer = setting_toggle('Developer Mode', 'developerMode', draft, edit)
         local tooltip = {
@@ -324,18 +290,6 @@ function Panel.install()
         definition.config.stagehand_local_only = true
         G.FUNCS.overlay_menu({ definition = definition })
     end
-    G.FUNCS.stagehand_auth_toggle = function(element)
-        G.FUNCS.toggle(element)
-        local config = element.config
-        if config.ref_table.ref_table.allowRemote then
-            config.button = nil
-            config.colour = G.C.GREY
-        else
-            config.button = 'toggle_button'
-            config.colour = config.toggle_active and config.ref_table.active_colour
-                or config.ref_table.inactive_colour
-        end
-    end
     G.FUNCS.stagehand_copy_status = function(element)
         local draft = element.config.ref_table
         local action
@@ -343,7 +297,7 @@ function Panel.install()
             action = 'stagehand_retry'
             draft.copyLabel = draft.saveFailed and 'Retry Save' or 'Retry Stagehand'
         else
-            draft.copyLabel = 'Copy Connection Details'
+            draft.copyLabel = 'Copy Connection URL'
             if draft.valid and draft.enabled and (pending or Status.phase == 'running') then
                 action = 'stagehand_copy'
             end
@@ -362,39 +316,7 @@ function Panel.install()
     end
     G.FUNCS.stagehand_copy = function()
         if Panel.apply() and Status.phase == 'running' then
-            local details = Status.address
-            if Status.requireToken then
-                details = 'Stagehand Address: ' .. details .. '\nAccess Token: ' .. Status.token
-            end
-
-            love.system.setClipboardText(details)
-        end
-    end
-    G.FUNCS.stagehand_token_status = function(element)
-        local visible = Status.phase == 'running' and Status.token ~= nil
-        if visible ~= (element.config.token_visible or false) then
-            element.config.token_visible = visible
-            element.config.object:remove()
-            element.config.object = visible
-                    and UIBox({
-                        definition = {
-                            n = G.UIT.ROOT,
-                            config = {
-                                align = 'cm',
-                                colour = G.C.CLEAR,
-                                stagehand_local_only = true,
-                            },
-                            nodes = { button('Copy Access Token', 'stagehand_copy_token') },
-                        },
-                        config = { align = 'cm', parent = element },
-                    })
-                or Moveable()
-            element.UIBox:recalculate()
-        end
-    end
-    G.FUNCS.stagehand_copy_token = function()
-        if Status.token then
-            love.system.setClipboardText(Status.token)
+            love.system.setClipboardText(Status.connection_url())
         end
     end
 end

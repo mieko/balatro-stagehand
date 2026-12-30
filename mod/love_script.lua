@@ -2,6 +2,11 @@ local Bridge = require('balatro_stagehand.bridge')
 local json = require('dkjson')
 local Script = {}
 
+-- Once Lua starts executing, a failure cannot rule out side effects.
+local function submitted_error(code, message)
+    Bridge.fail(code, message, { submitted = true })
+end
+
 local function check_result(value, ancestors, depth)
     if value == nil or value == json.null then
         return
@@ -18,7 +23,7 @@ local function check_result(value, ancestors, depth)
     end
 
     if kind ~= 'table' or ancestors[value] or depth > 64 then
-        Bridge.fail(Bridge.RESOURCE_LIMIT, 'Unsupported or too deeply nested Lua result')
+        submitted_error(Bridge.RESOURCE_LIMIT, 'Unsupported or too deeply nested Lua result')
     end
 
     local metadata = getmetatable(value)
@@ -31,7 +36,7 @@ local function check_result(value, ancestors, depth)
             or (metadata.__jsontype ~= 'array' and metadata.__jsontype ~= 'object')
         )
     then
-        Bridge.fail(Bridge.RESOURCE_LIMIT, 'Lua results must contain plain JSON tables')
+        submitted_error(Bridge.RESOURCE_LIMIT, 'Lua results must contain plain JSON tables')
     end
 
     ancestors[value] = true
@@ -41,7 +46,7 @@ local function check_result(value, ancestors, depth)
             type(key) ~= 'string'
             and (type(key) ~= 'number' or key ~= key or math.abs(key) == math.huge)
         then
-            Bridge.fail(Bridge.RESOURCE_LIMIT, 'Lua result keys must be strings or numbers')
+            submitted_error(Bridge.RESOURCE_LIMIT, 'Lua result keys must be strings or numbers')
         end
 
         check_result(item, ancestors, depth + 1)
@@ -113,17 +118,20 @@ local function run(chunk, environment, bindings)
 
     if not ok then
         if type(result) == 'table' and result.code == Bridge.INVALID_PARAMS then
-            Bridge.fail(result.code, result.message)
+            submitted_error(result.code, result.message)
         end
 
-        Bridge.fail(
+        submitted_error(
             Bridge.INTERNAL_ERROR,
             debug.traceback(evaluation, tostring(result)):sub(1, 16384)
         )
     end
 
     if coroutine.status(evaluation) ~= 'dead' then
-        Bridge.fail(Bridge.INVALID_PARAMS, 'Evaluator must return synchronously, without yielding')
+        submitted_error(
+            Bridge.INVALID_PARAMS,
+            'Evaluator must return synchronously, without yielding'
+        )
     end
 
     return result

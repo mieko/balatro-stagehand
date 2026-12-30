@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { WebSocket, WebSocketServer } from 'ws';
-import { connectBalatro } from '../client/balatro.mjs';
+import { connect, connectStagehand, balatroServices } from '../client/balatro.mjs';
 
 async function server(
   t,
@@ -11,6 +11,8 @@ async function server(
     completionTimeoutMs,
     withholdFatalReceipt = false,
     developerMode = true,
+    serviceVersion = '2',
+    omit,
   } = {},
 ) {
   const listener = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/rpc' });
@@ -22,15 +24,28 @@ async function server(
     await new Promise((resolve) => listener.close(resolve));
   });
   await new Promise((resolve) => listener.once('listening', resolve));
+  const methods = {
+    Balatro: balatroServices.balatro.requires.filter((name) => name !== omit),
+    LoveRuntime: ['info', 'quit'],
+    LoveScreen: ['dimensions', 'capture'],
+    BalatroSceneTree: ['roots', 'inspect', 'children', 'query', 'click'],
+  };
   const objects = [
-    { id: 'game', label: 'Balatro', kind: 'Balatro' },
-    { id: 'runtime', label: 'LoveRuntime', kind: 'LoveRuntime' },
-    { id: 'tree', label: 'BalatroSceneTree', kind: 'BalatroSceneTree' },
-    { id: 'screen', label: 'LoveScreen', kind: 'LoveScreen' },
-  ].filter((object) => developerMode || object.kind === 'Balatro');
+    ['game', 'Balatro'],
+    ['runtime', 'LoveRuntime'],
+    ['tree', 'BalatroSceneTree'],
+    ['screen', 'LoveScreen'],
+  ]
+    .filter(([, label]) => developerMode || label === 'Balatro')
+    .map(([id, label]) => ({
+      id,
+      label,
+      contract: label,
+      version: serviceVersion,
+      operations: methods[label],
+    }));
   const calls = [];
   const hellos = [];
-  let subscription = 0;
 
   listener.on('connection', (peer) => {
     const subscriptions = new Map();
@@ -39,14 +54,14 @@ async function server(
     const settings = () => ({ autoskip, discoveryLabels });
     const notify = (object, event, value) => {
       for (const [id, sub] of subscriptions) {
-        if (sub.object === object && sub.event === event) {
+        if (sub.id === object && sub.event === event) {
           peer.send(
             JSON.stringify({
               jsonrpc: '2.0',
-              method: 'object.event',
+              method: 'events.published',
               params: {
                 subscription: id,
-                object,
+                id: object,
                 event,
                 value,
                 clock: {},
@@ -61,21 +76,22 @@ async function server(
       let result;
       if (method === 'session.hello') {
         hellos.push(params);
-        result = { protocol: 1, objects };
-      } else if (method === 'objects.list') {
+        result = { protocol: 2, services: objects };
+      } else if (method === 'services.list') {
         result = objects;
-      } else if (method === 'object.subscribe') {
-        result = String(++subscription);
-        subscriptions.set(result, params);
-      } else if (method === 'object.unsubscribe') {
+      } else if (method === 'events.subscribe') {
+        subscriptions.set(params.subscription, params);
+        result = true;
+      } else if (method === 'events.unsubscribe') {
         result = subscriptions.delete(params.subscription);
-      } else if (method === 'object.call') {
+      } else if (method === 'service.invoke') {
         calls.push(params);
-        if (params.object === 'screen') {
-          result = { capture: 'capture-one', status: 'accepted' };
+        if (params.id === 'screen') {
+          result = { action: 'capture-one', status: 'accepted' };
           for (const capture of ['old-capture', 'capture-one']) {
-            notify('screen', 'captured', {
-              capture,
+            notify('screen', 'completed', {
+              action: capture,
+              status: 'completed',
               width: 320,
               height: 240,
               mime: 'image/png',
@@ -83,17 +99,17 @@ async function server(
               phase: 'next_rendered_image',
             });
           }
-        } else if (params.object === 'tree') {
+        } else if (params.id === 'tree') {
           result =
-            params.method === 'click'
+            params.operation === 'click'
               ? { clicked: true, node: params.params.node }
               : { nodes: [{ node: 'node', class: 'UIElement' }], more: false };
-        } else if (params.method === 'settings') {
+        } else if (params.operation === 'settings') {
           result = settings();
-        } else if (params.method === 'setAutoskip') {
+        } else if (params.operation === 'setAutoskip') {
           autoskip = params.params.enabled;
           result = settings();
-        } else if (params.method === 'setDiscoveryLabels') {
+        } else if (params.operation === 'setDiscoveryLabels') {
           discoveryLabels = params.params.enabled;
           result = settings();
         } else {
@@ -112,7 +128,7 @@ async function server(
       }
       if (
         withholdFatalReceipt &&
-        ((method === 'object.call' && fatal) || method === 'object.unsubscribe')
+        ((method === 'service.invoke' && fatal) || method === 'events.unsubscribe')
       )
         return;
 
@@ -123,7 +139,7 @@ async function server(
   return { url: `http://127.0.0.1:${listener.address().port}`, calls, hellos };
 }
 
-test('default connection uses the local endpoint without a token; explicit tokens still pass through', async (t) => {
+test('default connection uses the local endpoint without a token; a copied URL authenticates in the handshake', async (t) => {
   const fixture = await server(t);
   let requestedUrl;
 
@@ -134,21 +150,21 @@ test('default connection uses the local endpoint without a token; explicit token
     }
   }
 
-  const local = await connectBalatro({ WebSocket: LocalSocket });
+  const local = await connect(undefined, { WebSocket: LocalSocket });
   t.after(() => local.close());
 
   assert.equal(requestedUrl, 'ws://localhost:27121/rpc');
-  assert.deepEqual(fixture.hellos, [{ protocol: 1 }]);
+  assert.deepEqual(fixture.hellos, [{ protocol: 2 }]);
 
-  const configured = await connectBalatro({ url: fixture.url, token: 'configured', WebSocket });
+  const configured = await connect(fixture.url + '/#token=configured', { WebSocket });
   t.after(() => configured.close());
 
-  assert.deepEqual(fixture.hellos[1], { token: 'configured', protocol: 1 });
+  assert.deepEqual(fixture.hellos[1], { token: 'configured', protocol: 2 });
 });
 
 test('playHand retains the optional phase order and handles immediate completion', async (t) => {
   const fixture = await server(t);
-  const game = await connectBalatro({ url: fixture.url, token: 'test', WebSocket });
+  const game = await connect(fixture.url, { WebSocket });
   t.after(() => game.close());
 
   const card = { ref: 'card' };
@@ -162,15 +178,13 @@ test('playHand retains the optional phase order and handles immediate completion
     endOfRoundJokerOrder: order,
     humanDelayMs: 0,
   });
-  assert.equal(await game.client.findObject('Balatro'), game);
+  assert.equal(game.client.services.balatro, game);
 });
 
 test('autoskip is off unless selected and each connection has independent settings', async (t) => {
   const fixture = await server(t);
-  const manual = await connectBalatro({ url: fixture.url, token: 'test', WebSocket });
-  const automatic = await connectBalatro({
-    url: fixture.url,
-    token: 'test',
+  const manual = await connect(fixture.url, { WebSocket });
+  const automatic = await connect(fixture.url, {
     WebSocket,
     autoskip: true,
   });
@@ -187,10 +201,8 @@ test('autoskip is off unless selected and each connection has independent settin
 
 test('discovery labels are a queryable session preference used by ordinary presentation', async (t) => {
   const fixture = await server(t);
-  const normal = await connectBalatro({ url: fixture.url, token: 'test', WebSocket });
-  const onboarding = await connectBalatro({
-    url: fixture.url,
-    token: 'test',
+  const normal = await connect(fixture.url, { WebSocket });
+  const onboarding = await connect(fixture.url, {
     WebSocket,
     discoveryLabels: true,
   });
@@ -206,6 +218,11 @@ test('discovery labels are a queryable session preference used by ordinary prese
   assert.equal(normal.present(state).jokers[0].name, 'Joker');
   assert.equal(onboarding.present(state).jokers[0].name, 'Non découvert');
 
+  assert.equal(normal.present(state, { discoveryLabels: true }).jokers[0].name, 'Non découvert');
+  assert.equal(onboarding.present(state, { discoveryLabels: false }).jokers[0].name, 'Joker');
+  assert.equal(normal.present(state).jokers[0].name, 'Joker');
+  assert.equal(onboarding.present(state).jokers[0].name, 'Non découvert');
+
   await normal.setDiscoveryLabels(true);
   await onboarding.setDiscoveryLabels(false);
 
@@ -218,7 +235,7 @@ test('discovery labels are a queryable session preference used by ordinary prese
 
   assert.deepEqual(await normal.settings(), { autoskip: true, discoveryLabels: true });
 
-  const fresh = await connectBalatro({ url: fixture.url, token: 'test', WebSocket });
+  const fresh = await connect(fixture.url, { WebSocket });
   t.after(() => fresh.close());
 
   assert.deepEqual(await fresh.settings(), { autoskip: false, discoveryLabels: false });
@@ -226,7 +243,7 @@ test('discovery labels are a queryable session preference used by ordinary prese
 
 test('ordinary play does not request any phase-specific Joker decision', async (t) => {
   const fixture = await server(t);
-  const game = await connectBalatro({ url: fixture.url, token: 'test', WebSocket });
+  const game = await connect(fixture.url, { WebSocket });
   t.after(() => game.close());
 
   await game.playHand([{ ref: 'card' }]);
@@ -236,21 +253,21 @@ test('ordinary play does not request any phase-specific Joker decision', async (
 
 test('hand sorting submits a native sort mode and waits for its completion', async (t) => {
   const fixture = await server(t);
-  const game = await connectBalatro({ url: fixture.url, token: 'test', WebSocket });
+  const game = await connect(fixture.url, { WebSocket });
   t.after(() => game.close());
 
   const result = await game.sortHand('suit');
 
   assert.equal(result.status, 'completed');
-  assert.equal(fixture.calls[0].method, 'sortHand');
+  assert.equal(fixture.calls[0].operation, 'sortHand');
   assert.deepEqual(fixture.calls[0].params, { by: 'suit', humanDelayMs: 0 });
 });
 
 test('BalatroSceneTree uses wrapped-root lookup independently of gameplay', async (t) => {
   const fixture = await server(t);
-  const game = await connectBalatro({ url: fixture.url, token: 'test', WebSocket });
+  const game = await connect(fixture.url, { WebSocket });
   t.after(() => game.close());
-  const tree = await game.client.root('BalatroSceneTree');
+  const tree = game.client.services.balatroSceneTree;
 
   const found = await tree.query({ button: 'new_native_action' });
   const clicked = await tree.click({ node: found.nodes[0].node });
@@ -258,14 +275,14 @@ test('BalatroSceneTree uses wrapped-root lookup independently of gameplay', asyn
   assert.equal(clicked.clicked, true);
   assert.deepEqual(fixture.calls[0].params, { button: 'new_native_action' });
   assert.deepEqual(fixture.calls[1].params, { node: 'node' });
-  assert.equal(tree.remote.id, 'tree');
+  assert.equal(tree.id, 'tree');
 });
 
 test('screen capture waits for its own image and matches the standard decoded JS result', async (t) => {
   const fixture = await server(t);
-  const game = await connectBalatro({ url: fixture.url, token: 'test', WebSocket });
+  const game = await connect(fixture.url, { WebSocket });
   t.after(() => game.close());
-  const screen = await game.client.root('LoveScreen');
+  const screen = game.client.services.loveScreen;
 
   const shot = await screen.capture();
   const convenience = await game.screenshot();
@@ -279,7 +296,7 @@ test('screen capture waits for its own image and matches the standard decoded JS
 
 test('a native fatal error interrupts the wait with its traceback and stops queued input', async (t) => {
   const fixture = await server(t, { fatal: true });
-  const game = await connectBalatro({ url: fixture.url, token: 'test', WebSocket });
+  const game = await connect(fixture.url, { WebSocket });
   t.after(() => game.close());
   const first = game.playHand([{ ref: 'card' }]);
   const queued = game.discard([{ ref: 'other' }]);
@@ -299,24 +316,27 @@ test('a native fatal error interrupts the wait with its traceback and stops queu
 
 test('human delay uses the StS2 call shape, defaults to zero and travels with game work', async (t) => {
   const fixture = await server(t);
-  const game = await connectBalatro({ url: fixture.url, token: 'test', WebSocket });
+  const game = await connect(fixture.url, { WebSocket });
   t.after(() => game.close());
 
   await game.cashOut();
 
-  assert.equal(fixture.calls.findLast((call) => call.method === 'cashOut').params.humanDelayMs, 0);
+  assert.equal(
+    fixture.calls.findLast((call) => call.operation === 'cashOut').params.humanDelayMs,
+    0,
+  );
 
   game.setHumanDelay(400);
   await game.cashOut();
 
   assert.equal(
-    fixture.calls.findLast((call) => call.method === 'cashOut').params.humanDelayMs,
+    fixture.calls.findLast((call) => call.operation === 'cashOut').params.humanDelayMs,
     400,
   );
 
   await game.state();
 
-  assert.deepEqual(fixture.calls.findLast((call) => call.method === 'state').params, {});
+  assert.deepEqual(fixture.calls.findLast((call) => call.operation === 'state').params, {});
   assert.throws(() => game.setHumanDelay(-1), RangeError);
   assert.throws(() => game.setHumanDelay(Infinity), RangeError);
   assert.throws(() => game.setHumanDelay(0.5), RangeError);
@@ -324,17 +344,20 @@ test('human delay uses the StS2 call shape, defaults to zero and travels with ga
   game.setHumanDelay();
   await game.cashOut();
 
-  assert.equal(fixture.calls.findLast((call) => call.method === 'cashOut').params.humanDelayMs, 0);
+  assert.equal(
+    fixture.calls.findLast((call) => call.operation === 'cashOut').params.humanDelayMs,
+    0,
+  );
 });
 
 test('gameplay waiting uses the accepted service allowance without retrying work', async (t) => {
   const fixture = await server(t, { pending: true, completionTimeoutMs: 15 });
-  const game = await connectBalatro({ url: fixture.url, token: 'test', WebSocket });
+  const game = await connect(fixture.url, { WebSocket });
   t.after(() => game.close());
 
-  await assert.rejects(game.cashOut(), /Game wait timed out; do not replay/);
+  await assert.rejects(game.cashOut(), /timed out.*do not replay/);
 
-  assert.equal(fixture.calls.filter((call) => call.method === 'cashOut').length, 1);
+  assert.equal(fixture.calls.filter((call) => call.operation === 'cashOut').length, 1);
 });
 
 test(
@@ -342,7 +365,7 @@ test(
   { timeout: 1000 },
   async (t) => {
     const fixture = await server(t, { fatal: true, withholdFatalReceipt: true });
-    const game = await connectBalatro({ url: fixture.url, token: 'test', WebSocket });
+    const game = await connect(fixture.url, { WebSocket });
     t.after(() => game.close());
     const first = game.playHand([]);
     const queued = game.cashOut();
@@ -357,18 +380,50 @@ test(
         }),
       ),
     );
-    assert.equal(fixture.calls.filter((call) => call.method === 'playHand').length, 1);
-    assert.equal(fixture.calls.filter((call) => call.method === 'cashOut').length, 0);
+    assert.equal(fixture.calls.filter((call) => call.operation === 'playHand').length, 1);
+    assert.equal(fixture.calls.filter((call) => call.operation === 'cashOut').length, 0);
   },
 );
 
 test('semantic-only games support ordinary calls without developer endpoints', async (t) => {
   const fixture = await server(t, { developerMode: false });
-  const game = await connectBalatro({ url: fixture.url, WebSocket });
+  const game = await connect(fixture.url, { WebSocket });
   t.after(() => game.close());
 
   const result = await game.playHand([{ ref: 'card' }]);
 
   assert.equal(result.state.score, 42);
-  assert.equal(await game.client.findObject('Balatro'), game);
+  assert.equal(game.client.services.balatro, game);
+});
+
+test('a different service version stays discoverable without promising the v2 game API', async (t) => {
+  const { url, calls } = await server(t, { serviceVersion: '3' });
+  const generic = await connectStagehand(url, { WebSocket, services: balatroServices });
+  t.after(() => generic.close());
+  assert.ok(generic.service('Balatro'));
+  assert.equal(generic.services.balatro, undefined);
+  await assert.rejects(connect(url, { WebSocket, autoskip: true }), /Balatro v2.*found Balatro v3/);
+  assert.equal(calls.length, 0);
+});
+
+test('incomplete Balatro hosts remain discoverable without a game binding', async (t) => {
+  for (const omit of [
+    'settings',
+    'setAutoskip',
+    'setDiscoveryLabels',
+    'operation',
+    'buy',
+    'inspectCard',
+  ]) {
+    const { url, calls } = await server(t, { omit });
+    const generic = await connectStagehand(url, { WebSocket, services: balatroServices });
+    t.after(() => generic.close());
+    assert.ok(generic.service('Balatro'));
+    assert.equal(generic.services.balatro, undefined, omit);
+    await assert.rejects(
+      connect(url, { WebSocket, autoskip: true }),
+      /Balatro.*incompatible.*missing operation/,
+    );
+    assert.equal(calls.length, 0);
+  }
 });

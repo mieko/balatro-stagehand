@@ -240,8 +240,8 @@ function Tree:describe(node, parent)
         visible = true,
         parent = parent and self.state:ref(parent) or nil,
         transform = transform(node.T),
-        visual_transform = transform(node.VT),
-        under_overlay = node.under_overlay or false,
+        visualTransform = transform(node.VT),
+        underOverlay = node.under_overlay or false,
     }
 
     if hidden(node) then
@@ -269,7 +269,7 @@ function Tree:describe(node, parent)
         boundary = boundary - 1
     end
 
-    result.text, result.text_truncated = text:sub(1, boundary), #text > 2048
+    result.text, result.textTruncated = text:sub(1, boundary), #text > 2048
     result.id = type(config.id) == 'string' and config.id or nil
     result.button = type(config.button) == 'string' and config.button or nil
     result.validator = type(config.func) == 'string' and config.func or nil

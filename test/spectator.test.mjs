@@ -25,10 +25,10 @@ function fixture(initial, { subscribeGate, read, onSubscribed } = {}) {
   };
 
   client.request = async (method, params) => {
-    calls.push(params.method);
+    calls.push(params.operation);
 
-    assert.equal(method, 'object.call');
-    assert.equal(params.method, 'state', 'Spectating must not submit input or normalization');
+    assert.equal(method, 'service.invoke');
+    assert.equal(params.operation, 'state', 'Spectating must not submit input or normalization');
 
     return read ? read(state) : structuredClone(state);
   };
@@ -66,20 +66,18 @@ test('spectate gives a rich baseline and then changed settled positions without 
       return structuredClone(state);
     },
   });
-  const first = await source.game.spectate();
+  const first = await source.game.spectateOnce();
 
-  assert.equal(first.position, 1);
   assert.equal(first.boundary, 'settled_position');
   assert.equal(first.view.money, 10);
   assert.deepEqual(first.state, position());
 
-  const next = source.game.spectate({ after: first });
+  const next = source.game.spectateOnce();
   source.update({ ...position(9), ready: false });
   await busyRead;
   source.update(position(8));
   const second = await next;
 
-  assert.equal(second.position, 2);
   assert.equal(second.view.money, 8);
   assert.equal(source.listeners.size, 0);
   assert.ok(source.calls.every((method) => method === 'state'));
@@ -101,7 +99,7 @@ test('a change during an in-flight stale read is not lost', async () => {
       },
     },
   );
-  const waiting = source.game.spectate();
+  const waiting = source.game.spectateOnce();
   await reading;
   source.update(position(20));
   release();
@@ -120,7 +118,7 @@ test('idle ignores widget, typing and object-key-order churn but preserves real 
     choices: [{ ref: 'widget', label: 'Play', action: 'play', enabled: true }],
   };
   const source = fixture(initial);
-  const first = await source.game.spectate();
+  await source.game.spectateOnce();
   source.update({
     ...initial,
     dialogue: 'Typing more',
@@ -128,13 +126,12 @@ test('idle ignores widget, typing and object-key-order churn but preserves real 
     ui: { overlay: false, rect: [4, 5, 6, 7] },
     choices: [{ ref: 'new-widget', label: 'Play', action: 'play', enabled: true, rect: [1, 2] }],
   });
-  assert.equal(await source.game.spectate({ after: first, timeoutMs: 5 }), null);
+  assert.equal(await source.game.spectateOnce({ timeoutMs: 5 }), null);
   assert.equal(source.calls.length, 2, 'No polling while idle');
 
   source.update({ ...initial, hand: [{ ...initial.hand[0], highlighted: true }] });
-  const selected = await source.game.spectate({ after: first });
+  const selected = await source.game.spectateOnce();
 
-  assert.equal(selected.position, 2);
   assert.equal(selected.view.hand[0].selected, true);
 });
 
@@ -145,7 +142,7 @@ test('native packs and tutorial or earned-notice choices are visible without aut
     pack: { choicesLeft: 1, cards: [{ ref: 'planet', name: 'Earth' }] },
   };
   const source = fixture(initial);
-  const first = await source.game.spectate();
+  const first = await source.game.spectateOnce();
 
   assert.equal(first.boundary, 'choice_required');
   assert.equal(first.view.pack.choicesLeft, 1);
@@ -157,7 +154,7 @@ test('native packs and tutorial or earned-notice choices are visible without aut
     notice: { kind: 'unlock', text: 'Earned!', advance: 'continue' },
     choices: [{ ref: 'continue', action: 'continue_unlock', enabled: true }],
   });
-  const earned = await source.game.spectate();
+  const earned = await source.game.spectateOnce();
 
   assert.equal(earned.boundary, 'choice_required');
   assert.equal(earned.view.notice.text, 'Earned!');
@@ -169,7 +166,7 @@ test('native packs and tutorial or earned-notice choices are visible without aut
     dialogue: 'Choose an observed card',
     choices: [{ ref: 'next', action: 'tutorial_next', enabled: true }],
   });
-  const tutorial = await source.game.spectate();
+  const tutorial = await source.game.spectateOnce();
 
   assert.equal(tutorial.boundary, 'choice_required');
   assert.equal(tutorial.view.dialogue, 'Choose an observed card');
@@ -178,19 +175,18 @@ test('native packs and tutorial or earned-notice choices are visible without aut
 
 test('continuations belong to one observer and a single active wait', async () => {
   const source = fixture(position());
-  const first = await source.game.spectate();
-  const waiting = source.game.spectate({ after: first, timeoutMs: 20 });
-  await assert.rejects(source.game.spectate(), /already waiting/);
+  const stream = source.game.spectate();
+  const first = (await stream.next()).value;
+  await stream.return();
+  const waiting = source.game.spectateOnce({ timeoutMs: 20 });
+  await assert.rejects(source.game.spectateOnce(), /already waiting/);
 
   assert.equal(await waiting, null);
 
-  await assert.rejects(source.game.spectate({ after: { ...first } }), /last frame/);
   source.update(position(20));
-  const second = await source.game.spectate();
-
-  assert.equal(second.position, 2);
-
-  await assert.rejects(source.game.spectate({ after: first }), /last frame/);
+  const second = await source.game.spectateOnce();
+  assert.equal(first.view.money, 10);
+  assert.equal(second.view.money, 20);
 });
 
 test('abort, disconnect, endpoint removal and native errors reject and detach listeners', async () => {
@@ -199,13 +195,13 @@ test('abort, disconnect, endpoint removal and native errors reject and detach li
     const subscribed = new Promise((resolve) => (entered = resolve));
     const source = fixture({ ...position(), ready: false }, { onSubscribed: () => entered() });
     const control = new AbortController();
-    const waiting = source.game.spectate({ signal: control.signal });
+    const waiting = source.game.spectateOnce({ signal: control.signal });
     const rejected = assert.rejects(waiting);
     await subscribed;
     if (mode === 'abort') control.abort();
     else if (mode === 'close') source.client.emit('close');
     else if (mode === 'removed')
-      source.client.emit('notification', { method: 'objects.removed', params: { object: 'game' } });
+      source.client.emit('notification', { method: 'references.retired', params: { id: 'game' } });
     else if (mode === 'fatal') source.client.emit('runtimeFatal', new Error('native fault'));
     else if (mode === 'error') source.client.emit('error', new Error('decode fault'));
     else source.update({ kind: 'ERROR', ready: false, error: 'Observation failed' });
@@ -223,7 +219,7 @@ test('timeout or abort during setup/read cleans up without hiding RPC failures',
   const gate = new Promise((resolve) => (release = resolve));
   const source = fixture(position(), { subscribeGate: gate });
 
-  assert.equal(await source.game.spectate({ timeoutMs: 5 }), null);
+  assert.equal(await source.game.spectateOnce({ timeoutMs: 5 }), null);
 
   release();
   await new Promise((resolve) => setImmediate(resolve));
@@ -233,20 +229,22 @@ test('timeout or abort during setup/read cleans up without hiding RPC failures',
 
   const reading = fixture(position(), { read: () => new Promise(() => {}) });
 
-  assert.equal(await reading.game.spectate({ timeoutMs: 5 }), null);
+  assert.equal(await reading.game.spectateOnce({ timeoutMs: 5 }), null);
   assert.equal(reading.listeners.size, 0);
 
   const broken = fixture(position(), { read: () => Promise.reject(new Error('RPC failed')) });
-  await assert.rejects(broken.game.spectate(), /RPC failed/);
+  await assert.rejects(broken.game.spectateOnce(), /RPC failed/);
 
   assert.equal(broken.listeners.size, 0);
 
   const cancelled = new AbortController();
   cancelled.abort();
-  await assert.rejects(source.game.spectate({ signal: cancelled.signal }), { name: 'AbortError' });
+  await assert.rejects(source.game.spectateOnce({ signal: cancelled.signal }), {
+    name: 'AbortError',
+  });
 
   assert.equal(source.listeners.size, 0);
 
   for (const timeoutMs of [-1, NaN, Infinity, 2147483648])
-    await assert.rejects(source.game.spectate({ timeoutMs }), RangeError);
+    await assert.rejects(source.game.spectateOnce({ timeoutMs }), RangeError);
 });

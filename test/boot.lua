@@ -1,5 +1,6 @@
 package.path = 'mod/vendor/?.lua;' .. package.path
 package.preload['balatro_stagehand.status'] = assert(loadfile('mod/status.lua'))
+package.preload['balatro_stagehand.game_service'] = assert(loadfile('mod/game_service.lua'))
 local Status = require('balatro_stagehand.status')
 local config = {
     enabled = true,
@@ -10,8 +11,9 @@ local config = {
 }
 local resources =
     { agentApi = { path = '/installed/api' }, client = { path = '/installed/client' } }
-local failure, closed, native_loads, operations, roots, instances
-local peer = {}
+local failure, closed, native_loads, operations, roots, instances, signatures
+local peer = { subscriptions = {} }
+local position, broadcasts, reads = { ready = true }, {}, 0
 local pressed, released = {}, {}
 local assertions = 0
 local original_getenv = os.getenv
@@ -61,6 +63,9 @@ module('native_data', {
     end,
 })
 module('bridge', {
+    fail = function(_, message)
+        error(message)
+    end,
     new = function(options)
         equal(options.host, config.host)
         equal(options.port, config.port)
@@ -76,6 +81,16 @@ module('bridge', {
         roots = {}
         local server = { transport = { peers = { [peer] = true } } }
 
+        server.tick = 0
+        function server:update()
+            self.tick = self.tick + 1
+        end
+
+        function server:emit(_, event, value)
+            equal(event, 'changed')
+            broadcasts[#broadcasts + 1] = value
+        end
+
         function server.transport:endpoints()
             return { { host = '127.0.0.1', port = 45812 }, { host = '::1', port = 45812 } }
         end
@@ -88,10 +103,11 @@ module('bridge', {
             end
         end
 
-        function server:register(_, kind, methods)
+        function server:register(_, kind, methods, _observer, _events, metadata)
             roots[kind] = methods
             if kind == 'Balatro' then
                 operations = methods
+                signatures = metadata
             end
 
             return kind
@@ -106,14 +122,19 @@ module('state', {
             error('native state unavailable')
         end
 
-        return {}
+        return {
+            read = function()
+                reads = reads + 1
+                return position
+            end,
+        }
     end,
 })
 
 for _, name in ipairs({ 'actions', 'options', 'love_screen', 'scene_tree' }) do
     module(name, {
         new = function()
-            return {}
+            return { update = function() end }
         end,
     })
 end
@@ -176,6 +197,43 @@ for _, example in ipairs({ 'bind', 'state', 'success', 'disabled' }) do
         equal(Status.error, nil)
         equal(closed, false)
 
+        local function ticks(count)
+            for _ = 1, count do
+                love.update(1 / 60)
+            end
+        end
+
+        ticks(15)
+        equal(reads, 0)
+        peer.subscriptions.first = { object = 'Balatro', event = 'changed' }
+        ticks(15)
+        equal(#broadcasts, 1)
+
+        -- A second spectator joins between samples, sees a different hand and waits.
+        ticks(2)
+        peer.subscriptions.second = { object = 'Balatro', event = 'changed' }
+        position = { ready = true, selected = true }
+        equal(operations.state().selected, true)
+        position = { ready = true }
+        ticks(13)
+        equal(#broadcasts, 2)
+        equal(broadcasts[2].selected, nil)
+
+        -- A waiter can also read a busy frame just before the same settled view returns.
+        position = { ready = false }
+        equal(operations.state().ready, false)
+        position = { ready = true }
+        ticks(15)
+        equal(#broadcasts, 3)
+        equal(operations.state().ready, true)
+        ticks(30)
+        equal(#broadcasts, 3)
+        peer.subscriptions = {}
+
+        equal(signatures.setAutoskip.signature.parameters[1].type, 'bool')
+        equal(operations.setAutoskip({ enabled = false }, peer).autoskip, false)
+        equal(operations.setDiscoveryLabels({ enabled = true }, peer).discoveryLabels, true)
+        equal(pcall(operations.setAutoskip, { enabled = true, extra = 1 }, peer), false)
         local info = operations.info()
 
         equal(info.mod.resources, resources)

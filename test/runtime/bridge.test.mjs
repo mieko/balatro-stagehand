@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { readZip, zipData } from '../../tools/archives.mjs';
 import { buildRelease } from '../../tools/build-mod.mjs';
 import { copyProject } from '../project-fixture.mjs';
-import { connect, connectBalatro } from '../../client/balatro.mjs';
+import { connectStagehand, connect } from '../../client/balatro.mjs';
 import { launchFixture } from './fixture.mjs';
 
 test(
@@ -32,28 +32,73 @@ test(
           jsonrpc: '2.0',
           id: 1,
           method: 'session.hello',
-          params: { protocol: 1, token: 'fixture-only' },
+          params: { protocol: 2, token: 'fixture-only' },
         },
-        { jsonrpc: '2.0', id: 2, method: 'objects.list', params: {} },
+        { jsonrpc: '2.0', id: 2, method: 'services.list', params: {} },
       ]),
     );
     const responses = await batch;
 
     assert.equal(responses[0].result.engine.name, 'LÖVE');
-    assert.equal(responses[1].result.length, 4);
+    const { clock, services } = responses[0].result;
+    assert.ok(Number.isInteger(clock.processFrame));
+    assert.equal(typeof clock.monotonicMs, 'number');
+    assert.deepEqual(responses[1].result, services);
+    const game = services.find((service) => service.label === 'Balatro');
+    assert.deepEqual(game.operationInfo.setAutoskip.signature.parameters, [
+      { name: 'enabled', type: 'bool' },
+    ]);
 
-    await assert.rejects(connect(url, { token: 'wrong' }), /Authentication failed/);
-    const client = await connectBalatro({ url, token: 'fixture-only' });
+    const script = services.find((service) => service.label === 'LoveScript');
+    const mixed = once(raw, 'message');
+    const invoke = (id, operation, source) => ({
+      jsonrpc: '2.0',
+      id,
+      method: 'service.invoke',
+      params: { id: script.id, operation, params: { source } },
+    });
+    raw.send(
+      JSON.stringify([
+        invoke(3, 'evaluate', 'function evaluate() return string.char(255) end'),
+        invoke(4, 'unknown', ''),
+        invoke(5, 'evaluate', 'function evaluate() return 42 end'),
+      ]),
+    );
+    const [lost, refused, other] = JSON.parse((await mixed)[0].toString());
+    assert.equal(lost.error.data?.submitted, true);
+    assert.equal(refused.error.code, -32601);
+    assert.equal(refused.error.data?.submitted, undefined);
+    assert.equal(other.error.data?.submitted, true);
+
+    await assert.rejects(connectStagehand(url + '/#token=wrong'), /Authentication failed/);
+    const client = await connect(url + '/#token=fixture-only');
     t.after(() => client.close());
 
     assert.deepEqual(
-      (await client.client.objects()).map((object) => object.label),
-      ['Balatro', 'LoveRuntime', 'LoveScript', 'Registry'],
+      (await client.client.listServices()).map((object) => object.label),
+      ['Balatro', 'LoveRuntime', 'LoveScript'],
+    );
+    const runtime = await client.client.services.loveRuntime.info();
+    assert.equal(runtime.engine.name, 'LÖVE');
+    assert.equal(typeof runtime.saveDirectory, 'string');
+    const subscription = { id: client.id, event: 'completed', subscription: 'manual' };
+    const subscribe = () => client.client.request('events.subscribe', subscription);
+    assert.equal(await subscribe(), true);
+    await assert.rejects(subscribe(), { code: -32602 });
+    assert.equal(
+      await client.client.request('events.unsubscribe', { subscription: 'manual' }),
+      true,
     );
     const payload = { text: 'large λ payload '.repeat(10000), zero: 0, flag: false, list: [] };
 
+    const remote = client.client.service('Balatro');
+    assert.deepEqual(await remote.setAutoskip(false), { autoskip: false, discoveryLabels: false });
+    assert.deepEqual(await client.settings(), { autoskip: false, discoveryLabels: false });
+    assert.deepEqual(await remote.echo(payload), payload);
     assert.deepEqual(await client.invoke('echo', payload), payload);
-    assert.equal((await client.playHand([])).state.kind, 'FIXTURE');
+    const played = await client.playHand([]);
+    assert.equal(played.state.kind, 'FIXTURE');
+    assert.deepEqual(await client.recover(), played);
 
     await assert.rejects(client.playHand([], { fail: true }), (error) => {
       assert.match(error.message, /controlled native fatal/);
@@ -71,9 +116,9 @@ test(
     const fixture = await launchFixture(t);
     const port = Number((await fixture.waitFor(/FIXTURE_READY (\d+)/))[1]);
     const url = `http://127.0.0.1:${port}`;
-    const control = await connect(url, { token: 'fixture-only' });
+    const control = await connectStagehand(url + '/#token=fixture-only');
     t.after(() => control.close());
-    const root = await control.findObject('Balatro');
+    const root = await control.service('Balatro');
 
     for (let probe = 0; probe < 10; probe++) {
       const socket = createConnection({ host: '127.0.0.1', port });
@@ -85,9 +130,9 @@ test(
       await root.invoke('echo', { probe });
     }
 
-    const fresh = await connect(url, { token: 'fixture-only' });
+    const fresh = await connectStagehand(url + '/#token=fixture-only');
     t.after(() => fresh.close());
-    const game = await fresh.findObject('Balatro');
+    const game = await fresh.service('Balatro');
 
     assert.deepEqual(await game.invoke('state'), { kind: 'FIXTURE', ready: true });
   },
@@ -99,18 +144,18 @@ test(
   async (t) => {
     const fixture = await launchFixture(t, { config: { port: 0 }, token: null });
     const port = Number((await fixture.waitFor(/FIXTURE_READY (\d+)/))[1]);
-    const game = await connectBalatro({ url: `http://localhost:${port}` });
+    const game = await connect(`http://localhost:${port}`);
     t.after(() => game.close());
 
     assert.equal((await game.state()).kind, 'FIXTURE');
 
     for (const host of ['127.0.0.1', '[::1]']) {
-      const local = await connectBalatro({ url: `http://${host}:${port}` });
+      const local = await connect(`http://${host}:${port}`);
       t.after(() => local.close());
 
       assert.equal((await local.state()).kind, 'FIXTURE');
     }
-    const script = await game.client.root('LoveScript');
+    const script = game.client.services.loveScript;
 
     assert.equal(await script.evaluate({ source: 'function evaluate() return 42 end' }), 42);
 
@@ -134,7 +179,7 @@ test(
     });
     const port = Number((await fixture.waitFor(/FIXTURE_READY (\d+)/))[1]);
     for (const host of ['127.0.0.1', '[::1]']) {
-      const game = await connectBalatro({ url: `http://${host}:${port}`, token: 'fixture-only' });
+      const game = await connect(`http://${host}:${port}/#token=fixture-only`);
       t.after(() => game.close());
 
       assert.equal((await game.state()).kind, 'FIXTURE');
@@ -171,6 +216,8 @@ test(
 
     const paths = {
       '/client.mjs': 'client.mjs',
+      '/client.d.mts': 'client.d.mts',
+      '/stagehand.d.mts': 'stagehand.d.mts',
       '/api.md': 'docs/api.md',
       '/game.md': 'docs/game.md',
     };
@@ -193,7 +240,7 @@ test(
     assert.match(index.headers.get('content-type'), /^text\/markdown/);
     const discovery = await index.text();
     assert.match(discovery, /Balatro.*JavaScript API/);
-    assert.match(discovery, /Ask the game operator for the access token/);
+    assert.match(discovery, /connection URL with its access token/);
     assert.match(discovery, /`\/rpc`/);
     assert.doesNotMatch(discovery, /fixture-only|Balatro Stagehand #/);
 
@@ -204,7 +251,11 @@ test(
       assert.ok(discovery.includes(`](.${route})`));
       const downloaded = await fetch(base + route);
       assert.equal(downloaded.status, 200);
-      const mime = route.endsWith('.mjs') ? 'text/javascript' : 'text/markdown';
+      const mime = route.endsWith('.mjs')
+        ? 'text/javascript'
+        : route.endsWith('.mts')
+          ? 'text/plain'
+          : 'text/markdown';
       assert.equal(downloaded.headers.get('content-type'), mime + '; charset=utf-8');
       assert.equal(downloaded.headers.get('x-content-type-options'), 'nosniff');
       assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), assets[path]);
@@ -219,20 +270,22 @@ test(
     const downloaded = await fetch(base + '/client.mjs');
     await writeFile(standalone, Buffer.from(await downloaded.arrayBuffer()));
     const bundled = await import(pathToFileURL(standalone).href);
-    const core = await bundled.connect(base, { token: 'fixture-only' });
+    const core = await bundled.connectStagehand(base + '/#token=fixture-only');
     t.after(() => core.close());
     assert.ok(core instanceof bundled.StagehandClient);
-    const registry = await core.root('Registry');
-    assert.ok(registry instanceof bundled.RemoteObject);
+    assert.ok(core.service('Balatro') instanceof bundled.RemoteService);
     assert.equal(
-      (await registry.invoke('list')).find((root) => root.label === 'Balatro').kind,
+      (await core.listServices()).find((s) => s.label === 'Balatro').contract,
       'Balatro',
     );
 
-    const game = await bundled.connectBalatro({ url: base, token: 'fixture-only' });
+    const game = await bundled.connect(base + '/#token=fixture-only');
     t.after(() => game.close());
-    assert.ok(game instanceof bundled.RemoteObject);
+    assert.ok(game instanceof bundled.Balatro);
     assert.equal((await game.state()).kind, 'FIXTURE');
+    assert.equal((await game.describe()).version, '2');
+    assert.equal((await game.spectateOnce()).view.kind, 'FIXTURE');
+    assert.equal((await game.playHand([])).status, 'completed');
   },
 );
 

@@ -64,10 +64,17 @@ local tree = Tree.new(state)
 -- Unknown native widgets are discoverable without a semantic binding or captions.
 assert(#tree:roots() == 2)
 
+button.VT = { x = 42 }
 local found = tree:query({ id = 'future-button' })
 
 assert(#found.nodes == 1 and found.nodes[1].button == 'future_action')
 assert(found.nodes[1].enabled and found.nodes[1].node == state:ref(button))
+assert(found.nodes[1].visualTransform.x == 42 and not found.nodes[1].underOverlay)
+button.under_overlay = true
+local covered = tree:inspect({ node = state:ref(button) })
+assert(covered.underOverlay and not covered.enabled)
+button.under_overlay = nil
+
 assert(tree:query({ text = 'new game feature' }).nodes[1].parent == state:ref(button))
 assert(#tree:query({ root = state:ref(label), id = 'future-button' }).nodes == 0)
 
@@ -133,7 +140,7 @@ local text = node({ text = string.rep('x', 2047) .. '界' })
 box.children = { text }
 local detail = tree:inspect({ node = state:ref(text) })
 
-assert(detail.text == string.rep('x', 2047) and detail.text_truncated)
+assert(detail.text == string.rep('x', 2047) and detail.textTruncated)
 assert(not pcall(tree.click, tree, { node = state:ref(text) }))
 
 local descendant = text
@@ -166,9 +173,7 @@ love = {
 }
 local info = Runtime.info()
 
-assert(
-    info.engine.major == 11 and info.engine.name == 'LÖVE' and info.save_directory == '/fixture'
-)
+assert(info.engine.major == 11 and info.engine.name == 'LÖVE' and info.saveDirectory == '/fixture')
 assert(info.game == nil and info.steamEnabled == nil)
 assert(Runtime.quit() and quit)
 
@@ -200,7 +205,7 @@ love.data = {
 local screen = Screen.new({
     instance = 'screen',
     clock = function()
-        return { process_frame = 5 }
+        return { processFrame = 5 }
     end,
 
     emit = function(_, _, _, image)
@@ -209,17 +214,17 @@ local screen = Screen.new({
 })
 local dimensions = screen:dimensions({})
 
-assert(dimensions.logical_size.x == 320 and dimensions.texture_size.x == 640)
+assert(dimensions.logicalSize.x == 320 and dimensions.textureSize.x == 640)
 
 local accepted = screen:capture({})
 
-assert(accepted.capture == screen:capture({}).capture)
+assert(accepted.action == screen:capture({}).action)
 assert(#callbacks == 0 and screen.image == nil)
 
 screen:after_draw()
 local next_capture = screen:capture({})
 
-assert(next_capture.capture ~= accepted.capture)
+assert(next_capture.action ~= accepted.action)
 
 callbacks[1]({
     getWidth = function()
@@ -238,9 +243,9 @@ callbacks[1]({
         }
     end,
 })
-assert(emitted[1].capture == accepted.capture and emitted[1].base64 == 'encoded-png')
-assert(emitted[1].phase == 'next_rendered_image' and emitted[1].clock.process_frame == 5)
-assert(screen.pending == next_capture.capture)
+assert(emitted[1].action == accepted.action and emitted[1].base64 == 'encoded-png')
+assert(emitted[1].phase == 'next_rendered_image' and emitted[1].clock.processFrame == 5)
+assert(screen.pending == next_capture.action)
 assert(not pcall(screen.capture, screen, { viewport = 'not-a-love-viewport' }))
 
 love.graphics.isActive = function()

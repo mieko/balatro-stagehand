@@ -11,7 +11,7 @@ function Runtime.info()
             patch = patch,
             codename = codename,
         },
-        save_directory = love.filesystem.getSaveDirectory(),
+        saveDirectory = love.filesystem.getSaveDirectory(),
     }
 end
 

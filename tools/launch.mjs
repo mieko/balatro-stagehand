@@ -141,8 +141,7 @@ export async function launch({ root = ROOT, layout = platformLayout(), love } = 
     session,
     JSON.stringify(
       {
-        url: `http://127.0.0.1:${port}`,
-        token,
+        url: `http://127.0.0.1:${port}/#token=${encodeURIComponent(token)}`,
         instance,
         pid: child.pid,
         log,

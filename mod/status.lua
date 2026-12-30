@@ -47,4 +47,15 @@ function Status.running(endpoints, configured_host, token)
     Status.address = address(local_host, first.port)
 end
 
+function Status.connection_url()
+    if not Status.token then
+        return Status.address
+    end
+
+    local token = Status.token:gsub('([^a-zA-Z0-9._~-])', function(byte)
+        return string.format('%%%02X', byte:byte())
+    end)
+    return Status.address .. '/#token=' .. token
+end
+
 return Status

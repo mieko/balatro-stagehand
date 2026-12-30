@@ -1,125 +1,54 @@
-import { connect, RemoteObject, forwardMethods } from 'godot-stagehand';
+import { defineGame, createSpectator, RemoteService } from 'godot-stagehand';
 import { present } from './present.mjs';
 import { observationKey, observationBoundary, waitForObservation } from './spectator.mjs';
 export * from 'godot-stagehand';
 export { present } from './present.mjs';
 
-const facades = new WeakMap();
-
-async function completion(remote, event, submit, matches, timeoutMs = 130_000) {
-  let accepted;
-  const early = [];
-
-  let resolve, reject;
-  const done = new Promise((yes, no) => {
-    resolve = yes;
-    reject = no;
-  });
-  done.catch(() => {});
-
-  const closed = () => reject(new Error('Disconnected; accepted game work was not cancelled'));
-  const fatal = (error) => reject(error);
-  remote.client.once('close', closed);
+async function completion(remote, operation, params) {
+  const controller = new AbortController();
+  const fatal = (error) => controller.abort(error);
   remote.client.once('runtimeFatal', fatal);
-
-  const timedOut = () => reject(new Error('Game wait timed out; do not replay automatically'));
-  let timer = setTimeout(timedOut, timeoutMs);
-  let unsubscribe,
-    finished = false;
-
   try {
-    const subscribing = remote.subscribe(event, ({ value }) => {
-      if (!accepted) {
-        early.push(value);
-      } else if (matches(value, accepted)) {
-        resolve(value);
-      }
-    });
-
-    subscribing.then(
-      (stop) => {
-        unsubscribe = stop;
-        if (finished) void stop().catch(() => {});
-      },
-      () => {},
-    );
-    await Promise.race([subscribing, done]);
-
-    accepted = await Promise.race([submit(), done]);
-    if (Number.isFinite(accepted.completionTimeoutMs) && accepted.completionTimeoutMs > 0) {
-      clearTimeout(timer);
-      timer = setTimeout(timedOut, accepted.completionTimeoutMs);
-    }
-
-    for (const value of early) {
-      if (matches(value, accepted)) {
-        resolve(value);
-      }
-    }
-
-    return await done;
-  } catch (error) {
-    throw remote.client.fatalError ?? error;
+    return await remote.perform(operation, params, { signal: controller.signal });
   } finally {
-    finished = true;
-    clearTimeout(timer);
-    remote.client.off('close', closed);
     remote.client.off('runtimeFatal', fatal);
-    if (unsubscribe) {
-      void unsubscribe().catch(() => {});
-    }
   }
 }
 
-export class Balatro extends RemoteObject {
+export class Balatro extends RemoteService {
   #queue = Promise.resolve();
   #discoveryLabels = false;
   #humanDelayMs = 0;
-  #spectatorLast;
-  #spectatorWaiting = false;
-  #spectatorPosition = 0;
 
-  invoke(method, params = {}) {
+  constructor(client, id) {
+    super(client, id);
+    Object.assign(
+      this,
+      createSpectator(
+        (match, options) => waitForObservation(this, match, options),
+        (state) =>
+          state.ready
+            ? {
+                key: observationKey(state),
+                boundary: observationBoundary(state),
+                view: this.present(state),
+                state,
+              }
+            : null,
+      ),
+    );
+  }
+
+  invoke(method, params = {}, options) {
     if (this.client.fatalError) {
       return Promise.reject(this.client.fatalError);
     }
 
-    return super.invoke(method, params);
+    return super.invoke(method, params, options);
   }
 
   state() {
     return this.invoke('state');
-  }
-
-  async spectate({ after, ...options } = {}) {
-    if (this.#spectatorWaiting)
-      throw new Error('This observer is already waiting; await or abort that spectate call');
-
-    if (after !== undefined && after !== this.#spectatorLast?.frame)
-      throw new Error(
-        'Pass the last frame returned by this observer; reconnect starts a new baseline',
-      );
-
-    this.#spectatorWaiting = true;
-    try {
-      const state = await waitForObservation(
-        this,
-        (state) => state.ready && observationKey(state) !== this.#spectatorLast?.key,
-        options,
-      );
-      if (state === null) return null;
-
-      const frame = {
-        position: ++this.#spectatorPosition,
-        boundary: observationBoundary(state),
-        view: this.present(state),
-        state,
-      };
-      this.#spectatorLast = { frame, key: observationKey(state) };
-      return frame;
-    } finally {
-      this.#spectatorWaiting = false;
-    }
   }
 
   inspectCard(card) {
@@ -185,7 +114,7 @@ export class Balatro extends RemoteObject {
   }
 
   present(result, options) {
-    return present(result, { ...options, discoveryLabels: this.#discoveryLabels });
+    return present(result, { discoveryLabels: this.#discoveryLabels, ...options });
   }
 
   close() {
@@ -202,12 +131,10 @@ export class Balatro extends RemoteObject {
         throw this.client.fatalError;
       }
 
-      const result = await completion(
-        this,
-        'completed',
-        () => this.invoke(method, { ...params, humanDelayMs: this.#humanDelayMs }),
-        (value, accepted) => value.action === accepted.action,
-      );
+      const result = await completion(this, method, {
+        ...params,
+        humanDelayMs: this.#humanDelayMs,
+      });
       if (!['completed', 'choice_required'].includes(result.status)) {
         throw Object.assign(new Error(result.error ?? result.status), { outcome: result });
       }
@@ -320,60 +247,91 @@ export class Balatro extends RemoteObject {
   }
 
   async screenshot() {
-    const screen = await this.client.root('LoveScreen');
+    const screen = this.client.services.loveScreen;
+    if (!screen) throw new Error('Screen capture unavailable');
 
     return screen.capture();
   }
 }
 
-export const balatroWrappers = {
-  Balatro: (remote) => {
-    let objects = facades.get(remote.client);
-    if (!objects) {
-      facades.set(remote.client, (objects = new Map()));
-    }
-
-    if (!objects.has(remote.id)) {
-      objects.set(remote.id, new Balatro(remote.client, remote.id));
-    }
-
-    return objects.get(remote.id);
+export const balatroServices = {
+  balatro: {
+    contract: 'Balatro',
+    version: '2',
+    requires: [
+      'state',
+      'inspectCard',
+      'blinds',
+      'handTypes',
+      'deck',
+      'runOptions',
+      'settings',
+      'options',
+      'setOptions',
+      'setAutoskip',
+      'setDiscoveryLabels',
+      'info',
+      'operation',
+      'startRun',
+      'decision',
+      'continueRun',
+      'selectBlind',
+      'skipBlind',
+      'rerollBoss',
+      'continueEndless',
+      'returnToMenu',
+      'selectCards',
+      'sortHand',
+      'playHand',
+      'discard',
+      'cashOut',
+      'leaveShop',
+      'buy',
+      'buyAndUse',
+      'sell',
+      'useConsumable',
+      'pickPackCard',
+      'skipPack',
+      'rerollShop',
+      'reorderJokers',
+      'reorderHand',
+      'reorderConsumables',
+      'choose',
+    ],
+    bind: (remote) => new Balatro(remote.client, remote.id),
   },
-  LoveRuntime: forwardMethods(['info', 'quit']),
-  LoveScript: forwardMethods(['evaluate']),
-  LoveInput: forwardMethods(['press', 'release']),
-  LoveScreen: (remote) => ({
-    ...forwardMethods(['dimensions'])(remote),
-    async capture(params = {}) {
-      const shot = await completion(
-        remote,
-        'captured',
-        () => remote.invoke('capture', params),
-        (value, accepted) => value.capture === accepted.capture,
-        10_000,
-      );
-      const { base64, ...metadata } = shot;
-
-      return { ...metadata, image: Buffer.from(base64, 'base64') };
-    },
-  }),
-  BalatroSceneTree: forwardMethods(['roots', 'inspect', 'children', 'query', 'click']),
+  loveRuntime: { contract: 'LoveRuntime', version: '2', requires: ['info', 'quit'] },
+  loveScript: { contract: 'LoveScript', version: '2', requires: ['evaluate'] },
+  loveInput: { contract: 'LoveInput', version: '2', requires: ['press', 'release'] },
+  loveScreen: {
+    contract: 'LoveScreen',
+    version: '2',
+    requires: ['dimensions', 'capture'],
+    bind: (remote) => ({
+      dimensions: (params) => remote.invoke('dimensions', params),
+      async capture(params = {}) {
+        const shot = await completion(remote, 'capture', params);
+        const { base64, ...metadata } = shot;
+        return { ...metadata, image: Buffer.from(base64, 'base64') };
+      },
+    }),
+  },
+  balatroSceneTree: {
+    contract: 'BalatroSceneTree',
+    version: '2',
+    requires: ['roots', 'inspect', 'children', 'query', 'click'],
+  },
 };
 
-export async function connectBalatro({ url = 'http://localhost:27121', ...options } = {}) {
-  const client = await connect(url, {
-    ...options,
-    wrappers: { ...balatroWrappers, ...options.wrappers },
-  });
-  try {
-    const game = await client.findObject('Balatro');
-    if (!game) {
-      throw new Error('Balatro endpoint is unavailable');
-    }
-
-    const runtime = await client.findObject('LoveRuntime');
+export const connect = defineGame({
+  address: 'http://localhost:27121',
+  services: balatroServices,
+  root: 'balatro',
+  async setup(game, options) {
+    const { client } = game;
+    const runtime = client.services.loveRuntime;
     if (runtime) {
-      await runtime.remote.subscribe('fatal', ({ value }) => {
+      await runtime.subscribe('fatal', ({ value }) => {
         const error = Object.assign(new Error(`Balatro stopped: ${value.message}`), {
           fatal: value,
         });
@@ -388,10 +346,5 @@ export async function connectBalatro({ url = 'http://localhost:27121', ...option
     if (options.discoveryLabels !== undefined) {
       await game.setDiscoveryLabels(options.discoveryLabels);
     }
-
-    return game;
-  } catch (error) {
-    client.close();
-    throw error;
-  }
-}
+  },
+});

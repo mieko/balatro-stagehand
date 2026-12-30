@@ -15,8 +15,8 @@ Bridge.RESOURCE_LIMIT = -32010
 Bridge.IMAGE_UNAVAILABLE = -32020
 Bridge.INPUT_CONFLICT = -32030
 
-function Bridge.fail(code, message)
-    error({ code = code, message = message }, 0)
+function Bridge.fail(code, message, data)
+    error({ code = code, message = message, data = data }, 0)
 end
 
 function Bridge.array(values)
@@ -34,7 +34,6 @@ function Bridge.new(options)
         token = token,
         instance = assert(options.instance),
         roots = {},
-        subscription = 0,
         tick = 0,
     }, Bridge)
     self.transport = Transport.new(host, options.port or 0, function(peer, bytes)
@@ -45,27 +44,20 @@ function Bridge.new(options)
         end
     end, token ~= nil, options.assets)
 
-    self:register('Registry', 'Registry', {
-        list = function()
-            return self:list()
-        end,
-    }, function()
-        return self:list()
-    end)
-
     return self
 end
 
-function Bridge:register(label, kind, operations, observer, events)
+function Bridge:register(label, contract, operations, observer, events, operation_info)
     local id = self.instance .. ':' .. label
     self.roots[id] = {
         id = id,
         label = label,
-        kind = kind,
+        contract = contract,
         operations = operations,
         observer = observer,
         events = events or {},
-        version = '1.0.0',
+        operation_info = operation_info or setmetatable({}, { __jsontype = 'object' }),
+        version = '2',
     }
 
     return id
@@ -90,11 +82,12 @@ function Bridge:describe(root)
     return {
         id = root.id,
         label = root.label,
-        kind = root.kind,
+        contract = root.contract,
         version = root.version,
         operations = operations,
         events = events,
-        operation_info = setmetatable({}, { __jsontype = 'object' }),
+        conditions = Bridge.array(),
+        operationInfo = root.operation_info,
     }
 end
 
@@ -113,7 +106,7 @@ function Bridge:list()
 end
 
 function Bridge:clock()
-    return { process_frame = self.tick, monotonic_ms = love.timer.getTime() * 1000 }
+    return { processFrame = self.tick, monotonicMs = love.timer.getTime() * 1000 }
 end
 
 function Bridge:dispatch(peer, method, params)
@@ -122,7 +115,7 @@ function Bridge:dispatch(peer, method, params)
             Bridge.fail(Bridge.AUTHENTICATION_FAILED, 'Authentication failed')
         end
 
-        if params.protocol ~= 1 then
+        if params.protocol ~= 2 then
             Bridge.fail(Bridge.UNSUPPORTED_PROTOCOL, 'Unsupported protocol')
         end
 
@@ -130,10 +123,11 @@ function Bridge:dispatch(peer, method, params)
         local major, minor, patch = love.getVersion()
 
         return {
-            protocol = 1,
+            protocol = 2,
             instance = self.instance,
             clock = self:clock(),
-            objects = self:list(),
+            services = self:list(),
+            features = Bridge.array(),
             engine = { name = 'LÖVE', major = major, minor = minor, patch = patch },
         }
     end
@@ -142,37 +136,37 @@ function Bridge:dispatch(peer, method, params)
         Bridge.fail(Bridge.AUTHENTICATION_FAILED, 'Authenticate with session.hello first')
     end
 
-    if method == 'objects.list' then
+    if method == 'services.list' then
         return self:list()
     end
 
-    if method == 'object.unsubscribe' then
+    if method == 'events.unsubscribe' then
         local existed = peer.subscriptions[params.subscription] ~= nil
         peer.subscriptions[params.subscription] = nil
 
         return existed
     end
 
-    local root = self.roots[params.object]
+    local root = self.roots[params.id]
 
     if not root then
         Bridge.fail(Bridge.UNKNOWN_HANDLE, 'Unknown object')
     end
 
-    if method == 'object.describe' then
+    if method == 'service.describe' then
         return self:describe(root)
     end
 
-    if method == 'object.observe' then
+    if method == 'service.observe' then
         return {
-            object = root.id,
+            id = root.id,
             value = root.observer and root.observer() or json.null,
             clock = self:clock(),
         }
     end
 
-    if method == 'object.call' then
-        local operation = root.operations[params.method]
+    if method == 'service.invoke' then
+        local operation = root.operations[params.operation]
 
         if not operation then
             Bridge.fail(Bridge.METHOD_NOT_FOUND, 'Unknown registered operation')
@@ -185,7 +179,7 @@ function Bridge:dispatch(peer, method, params)
         return operation(params.params or {}, peer)
     end
 
-    if method == 'object.subscribe' then
+    if method == 'events.subscribe' then
         if not root.events[params.event] then
             Bridge.fail(Bridge.INVALID_PARAMS, 'Unknown event')
         end
@@ -200,11 +194,14 @@ function Bridge:dispatch(peer, method, params)
             Bridge.fail(Bridge.RESOURCE_LIMIT, 'Subscription limit reached')
         end
 
-        self.subscription = self.subscription + 1
-        local id = tostring(self.subscription)
+        local id = params.subscription
+        if type(id) ~= 'string' or #id == 0 or #id > 64 or peer.subscriptions[id] then
+            Bridge.fail(Bridge.INVALID_PARAMS, 'Expected a unique subscription ID (1-64 bytes)')
+        end
+
         peer.subscriptions[id] = { object = root.id, event = params.event }
 
-        return id
+        return true
     end
 
     Bridge.fail(Bridge.METHOD_NOT_FOUND, 'Unknown method')
@@ -239,7 +236,7 @@ function Bridge:response(peer, request)
             or { code = Bridge.INTERNAL_ERROR, message = tostring(result) }
     end
 
-    return response
+    return response, ok and request.method == 'service.invoke'
 end
 
 function Bridge:message(peer, bytes)
@@ -258,7 +255,7 @@ function Bridge:message(peer, bytes)
     end
 
     local metadata = type(request) == 'table' and getmetatable(request)
-    local result
+    local result, invoked
 
     if metadata and metadata.__jsontype == 'array' then
         if #request == 0 or #request > 64 then
@@ -272,12 +269,14 @@ function Bridge:message(peer, bytes)
             }
         else
             result = Bridge.array()
+            invoked = {}
 
             for _, item in ipairs(request) do
-                local response = self:response(peer, item)
+                local response, ran = self:response(peer, item)
 
                 if response then
                     result[#result + 1] = response
+                    invoked[#result] = ran
                 end
             end
 
@@ -286,15 +285,15 @@ function Bridge:message(peer, bytes)
             end
         end
     else
-        result = self:response(peer, request)
+        result, invoked = self:response(peer, request)
     end
 
     if result then
-        self.transport:send(peer, self:encode_response(result))
+        self.transport:send(peer, self:encode_response(result, invoked))
     end
 end
 
-function Bridge:encode_response(response)
+function Bridge:encode_response(response, invoked)
     local ok, encoded = pcall(json.encode, response)
 
     local message
@@ -308,25 +307,32 @@ function Bridge:encode_response(response)
     else
         return encoded
     end
-    local function failure(item)
+
+    -- Losing a batch reply must not make a completed call look like a refusal.
+    local function failure(item, submitted)
+        if item.error and type(item.error.data) == 'table' then
+            submitted = item.error.data.submitted
+        end
+
         return {
             jsonrpc = '2.0',
             id = item.id,
             error = {
-                code = Bridge.RESOURCE_LIMIT,
-                message = message .. '; do not replay automatically',
+                code = item.error and item.error.code or Bridge.RESOURCE_LIMIT,
+                message = submitted and (message .. '; do not replay automatically') or message,
+                data = submitted and { submitted = true } or nil,
             },
         }
     end
 
     if response.jsonrpc then
-        return json.encode(failure(response))
+        return json.encode(failure(response, invoked))
     end
 
     local failures = Bridge.array()
 
-    for _, item in ipairs(response) do
-        failures[#failures + 1] = failure(item)
+    for i, item in ipairs(response) do
+        failures[i] = failure(item, invoked[i])
     end
 
     return json.encode(failures)
@@ -340,10 +346,10 @@ function Bridge:emit(object, event, value)
                     peer,
                     json.encode({
                         jsonrpc = '2.0',
-                        method = 'object.event',
+                        method = 'events.published',
                         params = {
                             subscription = id,
-                            object = object,
+                            id = object,
                             event = event,
                             value = value,
                             clock = self:clock(),

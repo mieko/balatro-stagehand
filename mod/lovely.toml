@@ -55,6 +55,12 @@ before = "main.lua"
 
 [[patches]]
 [patches.module]
+source = "game_service.lua"
+name = "balatro_stagehand.game_service"
+before = "main.lua"
+
+[[patches]]
+[patches.module]
 source = "http.lua"
 name = "balatro_stagehand.http"
 before = "main.lua"
